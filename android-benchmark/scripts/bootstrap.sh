@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEPS_DIR="$ROOT_DIR/.deps"
+
+mkdir -p "$DEPS_DIR"
+python3 -m pip install --upgrade --target "$DEPS_DIR" \
+  'docker>=7.1,<8' \
+  'fastapi>=0.115,<1' \
+  'pydantic>=2.9,<3' \
+  'PyYAML>=6,<7' \
+  'uvicorn>=0.30,<1' \
+  'pytest>=8,<9'
+
+echo "Project dependencies ready: $DEPS_DIR"
+echo "Run: $ROOT_DIR/scripts/wvb prepare"
+echo "Then: $ROOT_DIR/scripts/wvb run --task write-file --parallel 1 --providers codex"

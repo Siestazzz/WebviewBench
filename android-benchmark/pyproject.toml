@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "webviewbench"
+version = "0.1.0"
+description = "Isolated Android WebView benchmark runner"
+requires-python = ">=3.12"
+dependencies = [
+  "docker>=7.1,<8",
+  "fastapi>=0.115,<1",
+  "pydantic>=2.9,<3",
+  "PyYAML>=6,<7",
+  "uvicorn>=0.30,<1",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<9"]
+
+[project.scripts]
+webviewbench = "webviewbench.run:main"
+webviewbench-api = "webviewbench.api:main"
+
+[tool.setuptools.packages.find]
+include = ["webviewbench*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+

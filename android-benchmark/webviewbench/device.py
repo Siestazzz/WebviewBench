@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import docker
+
+from .config import Settings
+from .models import DeviceRecord, TaskManifest
+
+
+class DeviceError(RuntimeError):
+    pass
+
+
+CURL_SHA256 = "4b9a4b09695fba118c2c4dc6b983d754b1bf65efc5ca4812df8f6440405645c5"
+DEVICE_PROXY_PORT = 19000
+
+
+class HostEmulatorBackend:
+    """Runs emulators on the host while keeping every run on a private ADB server."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.docker = docker.from_env()
+        self.base_home = settings.state_root / "base-avd"
+        self._base_lock = threading.Lock()
+
+    def prepare_base(self) -> None:
+        with self._base_lock:
+            self._prepare_base_locked()
+
+    def _prepare_base_locked(self) -> None:
+        avd_dir = self.base_home / f"{self.settings.base_avd_name}.avd"
+        if (avd_dir / "config.ini").is_file():
+            return
+        self.base_home.mkdir(parents=True, exist_ok=True)
+        env = self._android_env(self.base_home)
+        command = [
+            str(self.settings.avdmanager),
+            "create",
+            "avd",
+            "--force",
+            "--name",
+            self.settings.base_avd_name,
+            "--package",
+            "system-images;android-31;google_apis;x86_64",
+            "--device",
+            "pixel_4",
+        ]
+        result = subprocess.run(command, input="no\n", text=True, env=env, capture_output=True)
+        if result.returncode:
+            raise DeviceError(f"avdmanager failed: {result.stderr.strip()}")
+        with (avd_dir / "config.ini").open("a", encoding="utf-8") as handle:
+            handle.write(
+                "\ndisk.dataPartition.size=4G\n"
+                "fastboot.forceColdBoot=yes\nfastboot.forceFastBoot=no\n"
+                "hw.cpu.ncore=4\nhw.ramSize=4096\n"
+                "hw.gpu.enabled=yes\nhw.gpu.mode=swiftshader_indirect\n"
+                "hw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\n"
+                "showDeviceFrame=no\n"
+            )
+
+    def create_network(self, run_id: str) -> tuple[str, str]:
+        name = f"wvb-{run_id[:12]}"
+        try:
+            network = self.docker.networks.get(name)
+        except docker.errors.NotFound:
+            network = self.docker.networks.create(
+                name,
+                driver="bridge",
+                internal=True,
+                labels={"webviewbench.run_id": run_id},
+            )
+        network.reload()
+        configs = network.attrs.get("IPAM", {}).get("Config", [])
+        gateway = next((item.get("Gateway") for item in configs if item.get("Gateway")), None)
+        if not gateway:
+            raise DeviceError(f"Docker did not assign a gateway to {name}")
+        return name, str(gateway)
+
+    def allocate(self, run_id: str, generation: int, slot: int, task: TaskManifest) -> DeviceRecord:
+        self.prepare_base()
+        run_root = self.settings.state_root / "runs" / run_id
+        device_root = run_root / "devices" / f"device-{generation}"
+        avd_home = device_root / "avd"
+        logs = device_root / "logs"
+        avd_home.mkdir(parents=True, exist_ok=False)
+        logs.mkdir(parents=True)
+
+        avd_name = f"wvb_{run_id[:8]}_{generation}"
+        source_dir = self.base_home / f"{self.settings.base_avd_name}.avd"
+        target_dir = avd_home / f"{avd_name}.avd"
+        clone = subprocess.run(
+            ["cp", "-a", "--reflink=auto", str(source_dir), str(target_dir)],
+            capture_output=True,
+            text=True,
+        )
+        if clone.returncode:
+            raise DeviceError(f"failed to clone base AVD: {clone.stderr.strip()}")
+        (avd_home / f"{avd_name}.ini").write_text(
+            f"avd.ini.encoding=UTF-8\npath={target_dir}\npath.rel=avd/{avd_name}.avd\ntarget=android-31\n",
+            encoding="utf-8",
+        )
+        self._rewrite_avd_identity(target_dir / "config.ini", avd_name)
+
+        emulator_port = self.settings.emulator_port_base + slot * 2
+        adb_server_port = self.settings.adb_server_port_base + slot
+        serial = f"emulator-{emulator_port}"
+        env = self._android_env(avd_home)
+        env["ADB_SERVER_PORT"] = str(adb_server_port)
+        env["ANDROID_ADB_SERVER_PORT"] = str(adb_server_port)
+        self._adb(adb_server_port, "start-server", check=True)
+
+        stdout = (logs / "emulator.stdout.log").open("wb")
+        stderr = (logs / "emulator.stderr.log").open("wb")
+        process = subprocess.Popen(
+            [
+                str(self.settings.emulator),
+                "-avd",
+                avd_name,
+                "-port",
+                str(emulator_port),
+                "-no-window",
+                "-no-audio",
+                "-no-boot-anim",
+                "-no-snapshot",
+                "-no-snapshot-save",
+                "-wipe-data",
+                "-writable-system",
+                "-gpu",
+                "swiftshader_indirect",
+                "-camera-back",
+                "none",
+                "-camera-front",
+                "none",
+            ],
+            env=env,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+        )
+        stdout.close()
+        stderr.close()
+
+        network_name, gateway = self.create_network(run_id)
+        proxy_log = (logs / "adb-proxy.log").open("wb")
+        proxy = subprocess.Popen(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("adb_proxy.py")),
+                "--listen-host",
+                gateway,
+                "--listen-port",
+                "5037",
+                "--target-port",
+                str(adb_server_port),
+                "--serial",
+                serial,
+            ],
+            stdout=proxy_log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        proxy_log.close()
+        record = DeviceRecord(
+            run_id=run_id,
+            generation=generation,
+            slot=slot,
+            avd_name=avd_name,
+            serial=serial,
+            emulator_port=emulator_port,
+            adb_server_port=adb_server_port,
+            emulator_pid=process.pid,
+            adb_proxy_pid=proxy.pid,
+            docker_network=network_name,
+            docker_gateway=gateway,
+            work_dir=str(device_root),
+        )
+        (device_root / "device.json").write_text(json.dumps(record.asdict(), indent=2), encoding="utf-8")
+        try:
+            self.wait_ready(record)
+            self._install_curl(record)
+            if task.apk:
+                self._adb(adb_server_port, "-s", serial, "install", "-r", str(task.apk), check=True)
+            record.ready = True
+            (device_root / "device.json").write_text(json.dumps(record.asdict(), indent=2), encoding="utf-8")
+            return record
+        except Exception:
+            self.destroy(record)
+            raise
+
+    def wait_ready(self, device: DeviceRecord) -> None:
+        deadline = time.monotonic() + self.settings.boot_timeout_seconds
+        while time.monotonic() < deadline:
+            if not self._pid_alive(device.emulator_pid):
+                raise DeviceError(f"emulator exited before boot: {device.serial}")
+            state = self._adb(device.adb_server_port, "-s", device.serial, "get-state")
+            completed = self._adb(
+                device.adb_server_port, "-s", device.serial, "shell", "getprop", "sys.boot_completed"
+            )
+            if state.stdout.strip() == "device" and completed.stdout.strip() == "1":
+                self.configure_reverse_proxy(device)
+                return
+            time.sleep(2)
+        raise DeviceError(f"timed out waiting for {device.serial}")
+
+    def _install_curl(self, device: DeviceRecord) -> None:
+        local = self.settings.project_root / "assets" / "android" / "x86_64" / "curl"
+        wrapper = local.with_name("curl-wrapper")
+        if not local.is_file():
+            raise DeviceError(f"Android curl asset not found: {local}")
+        if not wrapper.is_file():
+            raise DeviceError(f"Android curl wrapper not found: {wrapper}")
+        actual_hash = hashlib.sha256(local.read_bytes()).hexdigest()
+        if actual_hash != CURL_SHA256:
+            raise DeviceError(
+                f"Android curl asset checksum mismatch: expected {CURL_SHA256}, got {actual_hash}"
+            )
+
+        self.adb(device, "root", check=True)
+        self.wait_ready(device)
+        try:
+            remount = self.adb(device, "remount")
+            if remount.returncode:
+                self.adb(device, "remount", "-R")
+                self.wait_ready(device)
+                self.adb(device, "root", check=True)
+                self.wait_ready(device)
+                remount = self.adb(device, "remount")
+            if remount.returncode:
+                detail = (remount.stdout + remount.stderr).strip()
+                raise DeviceError(f"adb remount failed while installing curl: {detail}")
+
+            binary_staging = "/data/local/tmp/webviewbench-curl"
+            wrapper_staging = "/data/local/tmp/webviewbench-curl-wrapper"
+            binary_remote = "/system/bin/curl.bin"
+            wrapper_remote = "/system/bin/curl"
+            self.adb(device, "push", str(local), binary_staging, check=True)
+            self.adb(device, "push", str(wrapper), wrapper_staging, check=True)
+            self.adb(device, "shell", "cp", binary_staging, binary_remote, check=True)
+            self.adb(device, "shell", "cp", wrapper_staging, wrapper_remote, check=True)
+            for remote in (binary_remote, wrapper_remote):
+                self.adb(device, "shell", "chown", "0:0", remote, check=True)
+                self.adb(device, "shell", "chmod", "0755", remote, check=True)
+                self.adb(device, "shell", "restorecon", remote, check=True)
+            self.adb(
+                device, "shell", "rm", "-f", binary_staging, wrapper_staging, check=True
+            )
+            self.adb(device, "shell", "sync", check=True)
+        finally:
+            unroot = self.adb(device, "unroot")
+            if unroot.returncode:
+                detail = (unroot.stdout + unroot.stderr).strip()
+                raise DeviceError(f"failed to restore non-root adbd after curl install: {detail}")
+            self.wait_ready(device)
+
+        identity = self.adb(device, "shell", "id", check=True).stdout
+        if "uid=2000(shell)" not in identity:
+            raise DeviceError(f"curl install left adbd with unexpected identity: {identity.strip()}")
+        remote_hash = self.adb(device, "shell", "sha256sum", "/system/bin/curl.bin", check=True)
+        if remote_hash.stdout.split(maxsplit=1)[0] != CURL_SHA256:
+            raise DeviceError("installed Android curl checksum mismatch")
+        version = self.adb(device, "shell", "curl", "--version", check=True)
+        if not version.stdout.startswith("curl 8.21.0 "):
+            raise DeviceError(f"installed Android curl failed its version check: {version.stdout.strip()}")
+
+    def configure_reverse_proxy(self, device: DeviceRecord) -> None:
+        """Restore the per-device localhost route after each adbd restart or reboot."""
+        device_port = DEVICE_PROXY_PORT
+        host_port = self.settings.service_proxy_port_base + device.slot
+        reverse = self.adb(
+            device,
+            "reverse",
+            f"tcp:{device_port}",
+            f"tcp:{host_port}",
+        )
+        if reverse.returncode:
+            detail = (reverse.stdout + reverse.stderr).strip()
+            raise DeviceError(f"failed to configure adb reverse proxy: {detail}")
+        self.adb(
+            device,
+            "shell",
+            "settings",
+            "put",
+            "global",
+            "http_proxy",
+            f"127.0.0.1:{device_port}",
+            check=True,
+        )
+
+    def destroy(self, device: DeviceRecord) -> None:
+        self._adb(device.adb_server_port, "-s", device.serial, "emu", "kill")
+        for pid in (device.adb_proxy_pid, device.emulator_pid):
+            self._terminate_group(pid)
+        self._adb(device.adb_server_port, "kill-server")
+        self._remove_avd_storage(device)
+
+    def revoke_agent_access(self, device: DeviceRecord) -> None:
+        """Stop only the run-facing ADB proxy; the host grader keeps direct ADB access."""
+        self._terminate_group(device.adb_proxy_pid)
+
+    def remove_network(self, name: str) -> None:
+        try:
+            self.docker.networks.get(name).remove()
+        except (docker.errors.NotFound, docker.errors.APIError):
+            pass
+
+    def adb(self, device: DeviceRecord, *args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
+        return self._adb(device.adb_server_port, "-s", device.serial, *args, check=check)
+
+    def _adb(self, port: int, *args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(self.settings.adb), "-P", str(port), *args],
+            text=True,
+            capture_output=True,
+            check=check,
+        )
+
+    def _android_env(self, avd_home: Path) -> dict[str, str]:
+        env = os.environ.copy()
+        env.update(
+            {
+                "ANDROID_HOME": str(self.settings.android_sdk_root),
+                "ANDROID_SDK_ROOT": str(self.settings.android_sdk_root),
+                "ANDROID_AVD_HOME": str(avd_home),
+                "ANDROID_USER_HOME": str(self.settings.state_root / "android-user"),
+            }
+        )
+        return env
+
+    def _remove_avd_storage(self, device: DeviceRecord) -> None:
+        device_root = Path(device.work_dir).resolve()
+        runs_root = (self.settings.state_root / "runs").resolve()
+        if runs_root not in device_root.parents:
+            raise DeviceError(f"refusing to clean device outside run storage: {device_root}")
+        shutil.rmtree(device_root / "avd", ignore_errors=True)
+
+    @staticmethod
+    def _rewrite_avd_identity(config: Path, avd_name: str) -> None:
+        lines = config.read_text(encoding="utf-8").splitlines()
+        filtered = [line for line in lines if not line.startswith(("avd.id=", "avd.name="))]
+        filtered.extend([f"avd.id={avd_name}", f"avd.name={avd_name}"])
+        config.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    @staticmethod
+    def _terminate_group(pid: int) -> None:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and HostEmulatorBackend._pid_alive(pid):
+            time.sleep(0.1)
+        if HostEmulatorBackend._pid_alive(pid):
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass

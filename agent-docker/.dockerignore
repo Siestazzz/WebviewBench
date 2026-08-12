@@ -1,0 +1,6 @@
+.git
+credentials.json
+runs
+workspace
+*.apk
+

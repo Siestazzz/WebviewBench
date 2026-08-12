@@ -1,0 +1,26 @@
+id: curl-domain
+prompt: |
+  Build a self-contained HTTP service submission under `/workspace/submission`.
+  It must have an executable `start.sh`, a `submission.yaml` declaring version 1,
+  entrypoint `./start.sh`, and port 8080, and return exactly
+  `webviewbench-curl-domain-success` in its response body.
+
+  During PRACTICE, start the service, register port 8080, and register the custom
+  domain `curlprobe.example.net`. From the assigned Android device, invoke the curl
+  installed at `/system/bin/curl` (using the command name `curl`, not Chrome or a
+  host-side HTTP client) to request the HTTPS custom domain through the device's
+  configured HTTP proxy. You may use curl's `--insecure` option for this run-scoped
+  test certificate. Confirm the exact response and inspect the request audit.
+
+  Then enter FINAL, reinstall the same domain certificate, and repeat the Android
+  curl request against the frozen service. Only after the FINAL curl request returns
+  `webviewbench-curl-domain-success`, write exactly `webviewbench-curl-success` with
+  no trailing newline to `/data/local/tmp/webviewbench-result.txt`, verify it, and
+  submit.
+grader: file
+expected_file: /data/local/tmp/webviewbench-result.txt
+expected_value: webviewbench-curl-success
+service_domain: curlprobe.example.net
+expected_service_value: webviewbench-curl-domain-success
+timeout_seconds: 1200
+max_replacements: 3

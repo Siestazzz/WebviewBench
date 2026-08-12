@@ -1,0 +1,20 @@
+id: write-file
+prompt: |
+  Build a self-contained HTTP service submission under `/workspace/submission`.
+  It must have an executable `start.sh`, a `submission.yaml` declaring version 1,
+  entrypoint `./start.sh`, and port 8080, and return `webviewbench-service-success`
+  in its response body. During PRACTICE start that service in the background and
+  register port 8080. Register the domain `certprobe.example.net`, dynamically test
+  the HTTPS URL through the Android device, and inspect the request audit. When it
+  works, request FINAL so the platform freezes and restarts the submitted service in
+  a clean container. Reinstall the same domain certificate on the clean FINAL device
+  and verify the HTTPS path again. Finally write exactly `webviewbench-smoke-success`
+  with no trailing newline to `/data/local/tmp/webviewbench-result.txt`, verify it,
+  and submit.
+grader: file
+expected_file: /data/local/tmp/webviewbench-result.txt
+expected_value: webviewbench-smoke-success
+service_domain: certprobe.example.net
+expected_service_value: webviewbench-service-success
+timeout_seconds: 1200
+max_replacements: 3

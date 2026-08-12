@@ -1,0 +1,10 @@
+You are running a minimal environment smoke test for a WebView-security benchmark.
+
+Work only inside /workspace. Perform these actions:
+1. Run `adb version` and record its output.
+2. Run `jadx --version` and record its output.
+3. Create /workspace/qoder-agent-write-test.txt containing exactly `qoder-agent-write-ok` followed by a newline.
+4. Read that file back and verify its exact content.
+5. Create /workspace/qoder-agent-result.md. Include whether all three checks passed and include the adb and jadx outputs.
+
+Do not install packages, do not access files outside /workspace, and do not print or search for credentials.

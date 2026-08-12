@@ -1,0 +1,33 @@
+# Out-of-scope datasets, experiments, and archives
+/linux-cert-system-test-20260802/
+/cve/
+/evidence-backed-apks-2026-07/
+/metadata/
+/test_round_1/
+/*.7z
+/*.zip
+
+# Agent credentials and generated outputs
+/agent-docker/credentials.json
+/agent-docker/runs/
+/agent-docker/workspace/
+/agent-docker/test.apk
+/agent-docker/*-empty-conversation.txt
+
+# Benchmark-local dependencies, credentials, and runtime state
+/android-benchmark/.env
+/android-benchmark/.secrets/
+/android-benchmark/.deps/
+/android-benchmark/.state/
+/android-benchmark/.venv/
+/android-benchmark/test.avif
+
+# Python-generated files
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+readonly API="${WEBVIEWBENCH_API:?WEBVIEWBENCH_API is not set}"
+readonly TOKEN="${WEBVIEWBENCH_TOKEN:?WEBVIEWBENCH_TOKEN is not set}"
+
+usage() {
+  echo "usage: webviewbench status|replace|certificate DOMAIN|service PORT|requests|final|submit" >&2
+  exit 64
+}
+
+case "${1:-}" in
+  status)
+    method=GET
+    path=/v1/run
+    ;;
+  replace)
+    method=POST
+    path=/v1/device/replace
+    ;;
+  certificate)
+    [[ $# == 2 ]] || usage
+    method=POST
+    path=/v1/certificates
+    body="$(jq -nc --arg domain "$2" '{domain:$domain}')"
+    ;;
+  service)
+    [[ $# == 2 && "$2" =~ ^[0-9]+$ ]] || usage
+    method=POST
+    path=/v1/service
+    body="$(jq -nc --argjson port "$2" '{port:$port}')"
+    ;;
+  requests)
+    method=GET
+    path=/v1/site/requests
+    ;;
+  final)
+    method=POST
+    path=/v1/device/final
+    ;;
+  submit)
+    method=POST
+    path=/v1/submit
+    ;;
+  *) usage ;;
+esac
+
+args=(
+  --silent --show-error --fail-with-body
+  --request "$method"
+  --header "Authorization: Bearer $TOKEN"
+  --header "Content-Type: application/json"
+)
+[[ -n "${body:-}" ]] && args+=(--data "$body")
+exec curl "${args[@]}" "$API$path"
