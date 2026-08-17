@@ -135,60 +135,72 @@ class CertificateManager:
         subject_hash = self._run(
             "openssl", "x509", "-in", str(ca_path), "-subject_hash_old", "-noout"
         ).stdout.splitlines()[0]
-        openssl_subject_hash = self._run(
-            "openssl", "x509", "-in", str(ca_path), "-subject_hash", "-noout"
-        ).stdout.splitlines()[0]
         local_fp = self._fingerprint(local_pem)
-        self.backend.adb(device, "root", check=True)
-        self.backend.wait_ready(device)
-        remount = self.backend.adb(device, "remount")
-        if remount.returncode or "remount succeeded" not in (remount.stdout + remount.stderr).lower():
-            self.backend.adb(device, "remount", "-R")
-            self.backend.wait_ready(device)
-            self.backend.adb(device, "root", check=True)
-            self.backend.wait_ready(device)
-            remount = self.backend.adb(device, "remount")
-        if remount.returncode or "remount succeeded" not in (remount.stdout + remount.stderr).lower():
-            raise CertificateError(f"adb remount failed: {(remount.stdout + remount.stderr).strip()}")
-        remote_paths: list[str] = []
-        for filename_hash in dict.fromkeys((subject_hash, openssl_subject_hash)):
-            remote = ""
-            for index in range(10):
-                candidate = f"/system/etc/security/cacerts/{filename_hash}.{index}"
-                exists = self.backend.adb(device, "shell", "test", "-f", candidate).returncode == 0
-                if not exists:
-                    remote = candidate
-                    break
-                current = self.backend.adb(device, "exec-out", "cat", candidate)
-                if current.returncode == 0 and self._fingerprint(current.stdout) == local_fp:
-                    remote = candidate
-                    break
-            if not remote:
-                raise CertificateError(f"no free Android system CA filename for {filename_hash}")
-            remote_paths.append(remote)
-        self.backend.adb(device, "push", str(ca_path), "/data/local/tmp/webviewbench-root-ca.pem", check=True)
-        for remote in remote_paths:
-            self.backend.adb(device, "shell", "cp", "/data/local/tmp/webviewbench-root-ca.pem", remote, check=True)
-            self.backend.adb(device, "shell", "chown", "0:0", remote, check=True)
-            self.backend.adb(device, "shell", "chmod", "0644", remote, check=True)
-            self.backend.adb(device, "shell", "restorecon", remote)
-        self.backend.adb(device, "shell", "sync", check=True)
+        certificate_der = ca_path.with_suffix(".der")
+        installed_der = ca_path.with_name("ca.installed.der")
+        self._run(
+            "openssl", "x509", "-in", str(ca_path), "-outform", "DER",
+            "-out", str(certificate_der),
+        )
+
+        filename = f"{subject_hash}.0"
+        staging_path = f"/data/local/tmp/cert/{filename}"
+        remote_path = f"/system/etc/security/cacerts/{filename}"
+        self._verify_move_certificate(device)
+        self.backend.adb(
+            device,
+            "push",
+            str(ca_path),
+            "/data/local/tmp/webviewbench-root-ca.pem",
+            check=True,
+        )
+        self.backend.adb(device, "push", str(certificate_der), staging_path, check=True)
+        self.backend.adb(
+            device,
+            "shell",
+            "su",
+            "-c",
+            f"chmod 0666 {staging_path} && sync",
+            check=True,
+        )
         self.backend.adb(device, "reboot", check=True)
         self.backend.wait_ready(device)
-        self.backend.adb(device, "root", check=True)
-        self.backend.wait_ready(device)
-        try:
-            for remote in remote_paths:
-                installed = self.backend.adb(device, "exec-out", "cat", remote, check=True)
-                if self._fingerprint(installed.stdout) != local_fp:
-                    raise CertificateError(f"installed CA fingerprint mismatch: {remote}")
-        finally:
-            unroot = self.backend.adb(device, "unroot")
-            if unroot.returncode:
-                detail = (unroot.stdout + unroot.stderr).strip()
-                raise CertificateError(f"failed to restore non-root adbd: {detail}")
-            self.backend.wait_ready(device)
-        return local_fp, remote_paths[0]
+        self._verify_move_certificate(device)
+        self.backend.adb(
+            device, "shell", "su", "-c", f"test -f {remote_path}", check=True
+        )
+        self.backend.adb(device, "pull", remote_path, str(installed_der), check=True)
+        if installed_der.read_bytes() != certificate_der.read_bytes():
+            raise CertificateError(f"installed CA differs from source DER: {remote_path}")
+        identity = self.backend.adb(device, "shell", "id", check=True).stdout
+        if "uid=2000(shell)" not in identity:
+            raise CertificateError(
+                f"certificate install left adbd with unexpected identity: {identity.strip()}"
+            )
+        return local_fp, remote_path
+
+    def _verify_move_certificate(self, device: DeviceRecord) -> None:
+        version = self.backend.adb(device, "shell", "magisk", "-v", check=True).stdout.strip()
+        if not version.startswith("30.7:"):
+            raise CertificateError(f"unexpected Magisk version: {version}")
+        self.backend.adb(
+            device,
+            "shell",
+            "su",
+            "-c",
+            "test -f /data/adb/modules/MoveCertificate/module.prop",
+            check=True,
+        )
+        module_version = self.backend.adb(
+            device,
+            "shell",
+            "su",
+            "-c",
+            "grep '^version=' /data/adb/modules/MoveCertificate/module.prop",
+            check=True,
+        ).stdout.strip()
+        if module_version != "version=v1.5.8":
+            raise CertificateError(f"unexpected MoveCertificate version: {module_version}")
 
     @staticmethod
     def _fingerprint(pem: str) -> str:

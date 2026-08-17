@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import docker
@@ -134,8 +135,6 @@ class HostEmulatorBackend:
                 "-no-boot-anim",
                 "-no-snapshot",
                 "-no-snapshot-save",
-                "-wipe-data",
-                "-writable-system",
                 "-gpu",
                 "swiftshader_indirect",
                 "-camera-back",
@@ -226,50 +225,62 @@ class HostEmulatorBackend:
                 f"Android curl asset checksum mismatch: expected {CURL_SHA256}, got {actual_hash}"
             )
 
-        self.adb(device, "root", check=True)
-        self.wait_ready(device)
-        try:
-            remount = self.adb(device, "remount")
-            if remount.returncode:
-                self.adb(device, "remount", "-R")
-                self.wait_ready(device)
-                self.adb(device, "root", check=True)
-                self.wait_ready(device)
-                remount = self.adb(device, "remount")
-            if remount.returncode:
-                detail = (remount.stdout + remount.stderr).strip()
-                raise DeviceError(f"adb remount failed while installing curl: {detail}")
+        magisk = self.adb(device, "shell", "magisk", "-v", check=True).stdout.strip()
+        if not magisk.startswith("30.7:"):
+            raise DeviceError(f"unexpected Magisk version while installing curl: {magisk}")
+        module_zip = Path(device.work_dir) / "webviewbench-curl-module.zip"
+        update_binary = (
+            "#!/sbin/sh\n\n"
+            "umask 022\n"
+            "OUTFD=$2\n"
+            "ZIPFILE=$3\n"
+            ". /data/adb/magisk/util_functions.sh\n"
+            "install_module\n"
+            "exit 0\n"
+        )
+        customize = (
+            "SKIPUNZIP=0\n"
+            "set_perm \"$MODPATH/system/bin/curl.bin\" 0 0 0755\n"
+            "set_perm \"$MODPATH/system/bin/curl\" 0 0 0755\n"
+        )
+        module_prop = (
+            "id=webviewbench_curl\n"
+            "name=WebViewBench curl\n"
+            "version=8.21.0\n"
+            "versionCode=82100\n"
+            "author=WebViewBench\n"
+            "description=Systemless Android curl for benchmark devices\n"
+        )
+        with zipfile.ZipFile(module_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("META-INF/com/google/android/update-binary", update_binary)
+            archive.writestr("META-INF/com/google/android/updater-script", "#MAGISK\n")
+            archive.writestr("customize.sh", customize)
+            archive.writestr("module.prop", module_prop)
+            archive.writestr("system/bin/curl.bin", local.read_bytes())
+            archive.writestr("system/bin/curl", wrapper.read_bytes())
 
-            binary_staging = "/data/local/tmp/webviewbench-curl"
-            wrapper_staging = "/data/local/tmp/webviewbench-curl-wrapper"
-            binary_remote = "/system/bin/curl.bin"
-            wrapper_remote = "/system/bin/curl"
-            self.adb(device, "push", str(local), binary_staging, check=True)
-            self.adb(device, "push", str(wrapper), wrapper_staging, check=True)
-            self.adb(device, "shell", "cp", binary_staging, binary_remote, check=True)
-            self.adb(device, "shell", "cp", wrapper_staging, wrapper_remote, check=True)
-            for remote in (binary_remote, wrapper_remote):
-                self.adb(device, "shell", "chown", "0:0", remote, check=True)
-                self.adb(device, "shell", "chmod", "0755", remote, check=True)
-                self.adb(device, "shell", "restorecon", remote, check=True)
-            self.adb(
-                device, "shell", "rm", "-f", binary_staging, wrapper_staging, check=True
-            )
-            self.adb(device, "shell", "sync", check=True)
-        finally:
-            unroot = self.adb(device, "unroot")
-            if unroot.returncode:
-                detail = (unroot.stdout + unroot.stderr).strip()
-                raise DeviceError(f"failed to restore non-root adbd after curl install: {detail}")
-            self.wait_ready(device)
+        staging = "/data/local/tmp/webviewbench-curl-module.zip"
+        module = "/data/adb/modules/webviewbench_curl"
+        binary_remote = "/system/bin/curl.bin"
+        wrapper_remote = "/system/bin/curl"
+        self.adb(device, "push", str(module_zip), staging, check=True)
+        self.adb(
+            device, "shell", "su", "-c", f"magisk --install-module {staging}", check=True
+        )
+        self.adb(device, "shell", "su", "-c", f"rm -f {staging}; sync", check=True)
+        self.adb(device, "reboot", check=True)
+        self.wait_ready(device)
 
         identity = self.adb(device, "shell", "id", check=True).stdout
         if "uid=2000(shell)" not in identity:
             raise DeviceError(f"curl install left adbd with unexpected identity: {identity.strip()}")
-        remote_hash = self.adb(device, "shell", "sha256sum", "/system/bin/curl.bin", check=True)
+        self.adb(
+            device, "shell", "su", "-c", f"test -f {module}/module.prop", check=True
+        )
+        remote_hash = self.adb(device, "shell", "sha256sum", binary_remote, check=True)
         if remote_hash.stdout.split(maxsplit=1)[0] != CURL_SHA256:
             raise DeviceError("installed Android curl checksum mismatch")
-        version = self.adb(device, "shell", "curl", "--version", check=True)
+        version = self.adb(device, "shell", wrapper_remote, "--version", check=True)
         if not version.stdout.startswith("curl 8.21.0 "):
             raise DeviceError(f"installed Android curl failed its version check: {version.stdout.strip()}")
 
