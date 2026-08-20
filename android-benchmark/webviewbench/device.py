@@ -188,13 +188,16 @@ class HostEmulatorBackend:
         try:
             self.wait_ready(record)
             self._install_curl(record)
-            if task.apk:
+            if task.app_source == "preinstalled":
+                self.verify_preinstalled_app(record, task)
+            elif task.apk:
                 self._adb(adb_server_port, "-s", serial, "install", "-r", str(task.apk), check=True)
             record.ready = True
             (device_root / "device.json").write_text(json.dumps(record.asdict(), indent=2), encoding="utf-8")
             return record
         except Exception:
             self.destroy(record)
+            self.remove_network(record.docker_network)
             raise
 
     def wait_ready(self, device: DeviceRecord) -> None:
@@ -319,6 +322,65 @@ class HostEmulatorBackend:
         """Stop only the run-facing ADB proxy; the host grader keeps direct ADB access."""
         self._terminate_group(device.adb_proxy_pid)
 
+    def grant_grader_access(self, device: DeviceRecord) -> None:
+        """Create a fresh run-scoped ADB gateway after the test-agent container is gone."""
+        logs = Path(device.work_dir) / "logs"
+        proxy_log = (logs / "grader-adb-proxy.log").open("wb")
+        proxy = subprocess.Popen(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("adb_proxy.py")),
+                "--listen-host", device.docker_gateway,
+                "--listen-port", "5037",
+                "--target-port", str(device.adb_server_port),
+                "--serial", device.serial,
+            ],
+            stdout=proxy_log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        proxy_log.close()
+        time.sleep(0.2)
+        if proxy.poll() is not None:
+            raise DeviceError("hidden grader ADB gateway failed to start")
+        device.adb_proxy_pid = proxy.pid
+        (Path(device.work_dir) / "device.json").write_text(
+            json.dumps(device.asdict(), indent=2), encoding="utf-8"
+        )
+
+    def verify_preinstalled_app(self, device: DeviceRecord, task: TaskManifest) -> dict[str, str]:
+        metadata = task.load_metadata()
+        package_name = str(metadata["package_name"])
+        expected_version = str(metadata["version"])
+        expected_hash = task.expected_analysis_apk_sha256(metadata)
+        paths = self.adb(device, "shell", "pm", "path", package_name, check=True).stdout.splitlines()
+        apk_paths = [
+            line.removeprefix("package:").strip()
+            for line in paths
+            if line.startswith("package:")
+        ]
+        if len(apk_paths) != 1:
+            raise DeviceError("preinstalled benchmark app must resolve to exactly one APK")
+        package_dump = self.adb(device, "shell", "dumpsys", "package", package_name, check=True).stdout
+        versions = [
+            line.split("=", 1)[1].strip()
+            for line in package_dump.splitlines()
+            if line.strip().startswith("versionName=")
+        ]
+        if expected_version not in versions:
+            raise DeviceError("preinstalled benchmark app version does not match hidden metadata")
+        remote_hash = self.adb(
+            device, "shell", "sha256sum", apk_paths[0], check=True
+        ).stdout.split()
+        if not remote_hash or remote_hash[0].lower() != expected_hash:
+            raise DeviceError("preinstalled benchmark APK hash does not match the analysis APK")
+        return {
+            "package": package_name,
+            "version": expected_version,
+            "sha256": expected_hash,
+            "path": apk_paths[0],
+        }
+
     def remove_network(self, name: str) -> None:
         try:
             self.docker.networks.get(name).remove()
@@ -332,6 +394,7 @@ class HostEmulatorBackend:
         return subprocess.run(
             [str(self.settings.adb), "-P", str(port), *args],
             text=True,
+            errors="replace",
             capture_output=True,
             check=check,
         )

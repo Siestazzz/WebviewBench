@@ -1,0 +1,88 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from webviewbench.agent import MODEL_MEM_LIMIT, MODEL_NANO_CPUS, AgentRunner
+
+
+def install_prompts(project_root: Path) -> None:
+    """Provide the real prompt files for code paths that render them."""
+    prompts = project_root / "prompts"
+    prompts.mkdir(parents=True, exist_ok=True)
+    source = Path(__file__).resolve().parents[1] / "prompts"
+    for name in ("agent-base.md", "agent-judge.md", "agent-service.md"):
+        (prompts / name).write_text((source / name).read_text(encoding="utf-8"), encoding="utf-8")
+
+
+def test_model_containers_use_four_cores_and_eight_gib() -> None:
+    assert MODEL_MEM_LIMIT == "8g"
+    assert MODEL_NANO_CPUS == 4_000_000_000
+
+
+def test_model_volumes_expose_only_agent_inputs(tmp_path: Path) -> None:
+    runner = object.__new__(AgentRunner)
+    runner.settings = SimpleNamespace(project_root=tmp_path / "project")
+    workspace = tmp_path / "run" / "workspace"
+    logs = tmp_path / "run" / "logs"
+    apk = tmp_path / "docs" / "target.apk"
+    decompile = tmp_path / "predecompiled" / "sample"
+
+    volumes = runner._model_volumes(workspace, logs, apk, decompile)
+
+    assert {entry["bind"] for entry in volumes.values()} == {
+        "/workspace",
+        "/logs",
+        "/usr/local/bin/webviewbench",
+        "/inputs/target.apk",
+        "/inputs/decompile",
+    }
+    assert volumes[str(apk)]["mode"] == "ro"
+    assert volumes[str(decompile)]["mode"] == "ro"
+    serialized = repr(volumes)
+    assert "metadata" not in serialized
+    assert "judge-input" not in serialized
+    assert "/submission" not in serialized
+    assert "/evidence" not in serialized
+
+
+def test_run_model_cleans_relay_when_secret_setup_fails(tmp_path: Path) -> None:
+    runner = object.__new__(AgentRunner)
+    project_root = tmp_path / "project"
+    install_prompts(project_root)
+    runner.settings = SimpleNamespace(
+        state_root=tmp_path / "state",
+        project_root=project_root,
+        agent_image="test-agent",
+    )
+    credentials = tmp_path / "credentials.json"
+    credentials.write_text("{}", encoding="utf-8")
+    apk = tmp_path / "target.apk"
+    apk.write_bytes(b"apk")
+    relay = SimpleNamespace(pid=4242)
+    terminated: list[int] = []
+    runner._proxy_environment = lambda slot, logs: ({}, relay)
+    runner._prepare_secret_volume = lambda *args: (_ for _ in ()).throw(
+        RuntimeError("secret setup failed")
+    )
+    runner._terminate_group = terminated.append
+    task = SimpleNamespace(
+        grader="agent-judge", prompt="test", analysis_apk=apk,
+        decompile_dir=tmp_path / "decompile", timeout_seconds=3600,
+    )
+    device = SimpleNamespace(slot=0, docker_gateway="172.30.0.1", serial="emulator-5554")
+
+    with pytest.raises(RuntimeError, match="secret setup failed"):
+        runner.run_model(
+            "run-id",
+            device,
+            task,
+            "qodercn",
+            "Qwen3.8-Max",
+            "high",
+            credentials,
+            "token",
+            "http://control",
+        )
+
+    assert terminated == [4242]

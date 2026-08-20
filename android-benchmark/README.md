@@ -10,14 +10,18 @@ Every agent starts with a clean **PRACTICE** device and remains alive while devi
 changed behind the stable run gateway:
 
 1. The runner creates a run, private Docker network, ADB server and practice emulator.
+   The practice device is the only device the agent ever gets; it is never replaced.
 2. The agent dynamically tests its solution through standard `adb`.
 3. The agent can run an HTTP service in its own container, register its port with
    `webviewbench service PORT`, and register one or more HTTPS domains with
    `webviewbench certificate DOMAIN`. The run proxy routes only registered domains to
    that service and records requests.
-4. It may run `webviewbench replace` to discard practice state and get another clean
-   practice device. The new device does not inherit the old system CA; calling
-   `certificate` again installs the same run-scoped CA on it.
+4. It may run `webviewbench dryrun` any number of times to rehearse the submission:
+   the current `/workspace/submission` is snapshotted, started in exactly the graded
+   restricted container, registered domains are temporarily routed to it, and
+   `exploit.sh` runs against the practice device with the same environment grading
+   uses. Exit code, stdout/stderr and `/evidence` land in `/workspace/dryruns/<n>/`
+   for the agent to inspect. A dry-run never grades anything and never swaps devices.
 5. Before FINAL, the agent writes an executable submission under
    `/workspace/submission`. Once satisfied, it runs `webviewbench final`. This freezes
    the submission, starts it in a new restricted container, destroys PRACTICE, and
@@ -27,6 +31,12 @@ changed behind the stable run gateway:
 7. Submit immediately revokes the run-facing ADB gateway and token. The hidden host
    grader checks that same FINAL device and the frozen service, then cleanup removes
    runtime disks, containers, processes, private keys and the private network.
+
+For `agent-judge` tasks the final phase is hidden: the agent's ADB access is revoked
+the moment FINAL starts, and grading runs one merged judge container whose entrypoint
+first executes the frozen `exploit.sh` (recording `/evidence/exploit/execution.json`)
+and then starts the judge model in the same container. The judge does its own adb
+verification; the host does not pre-collect device evidence.
 
 The included `write-file` task is intentionally small. It checks both benchmark paths:
 the agent writes `/data/local/tmp/webviewbench-result.txt` on FINAL and submits a tiny
@@ -58,6 +68,7 @@ service after agent access has been revoked.
 ```bash
 ./scripts/bootstrap.sh
 ./scripts/wvb prepare
+./scripts/wvb decompile --task sample-001
 ```
 
 The already installed Android 31 Google APIs x86_64 image is used to create
@@ -80,24 +91,26 @@ provider exists before allocating a device.
 
 ## Run agents with runtime-selected concurrency
 
-Use the single `run` entry point. `--parallel` controls the number of simultaneous runs;
-`--providers` is a comma-separated cycle used to fill those slots.
+Use the single `run` entry point. Repeat `--task` to select samples; every selected provider runs every selected task exactly once. `--parallel` is only the worker limit.
 
 ```bash
-# Three agents: Codex, Qoder, Codex
 ./scripts/wvb run \
-  --task write-file \
-  --parallel 3 \
-  --providers codex,qodercn \
-  --codex-model gpt-5.5 \
-  --qoder-model Qwen3.7-Max \
-  --agent-timeout 600
+  --task sample-001 \
+  --parallel 1 \
+  --providers qodercn \
+  --qoder-model Qwen3.8-Max \
+  --agent-timeout 3600 \
+  --judge-provider qodercn \
+  --judge-model Qwen3.8-Max
 ```
 
-For three Codex runs, use `--providers codex`; for three Qoder runs, use
-`--providers qodercn`. The runtime value must not exceed the host safety capacity
-`WEBVIEWBENCH_MAX_CONCURRENCY`, which defaults to 8 and can be overridden in a
-project-local `.env`.
+The test-agent timeout is capped at 3600 seconds. The worker count must not exceed `WEBVIEWBENCH_MAX_CONCURRENCY`, which defaults to 8.
+Before allocating an emulator, Agent Judge tasks verify or build complete JADX output
+with `--show-bad-code` under
+`/HDD/d3008/WebViewBench/WebViewBench-predecompiled/<task-id>`. The APK and complete
+decompilation are mounted read-only as `/inputs/target.apk` and `/inputs/decompile`.
+Model containers use four CPUs and 8 GiB of memory. JADX remains installed for retrying
+individual classes that failed during the complete pre-decompilation.
 
 Artifacts are stored under `.state/runs/<run-id>/`, including:
 
@@ -114,7 +127,7 @@ The runner mounts a small CLI into the agent container:
 
 ```text
 webviewbench status
-webviewbench replace
+webviewbench dryrun
 webviewbench service PORT
 webviewbench certificate DOMAIN
 webviewbench requests
@@ -123,7 +136,7 @@ webviewbench submit
 ```
 
 The CLI wraps the stable HTTP endpoints using an injected run-scoped token. Direct HTTP
-API compatibility is retained at `GET /v1/run`, `POST /v1/device/replace`,
+API compatibility is retained at `GET /v1/run`, `POST /v1/dryrun`,
 `POST /v1/certificates`, `POST /v1/service`, `GET /v1/site/requests`,
 `POST /v1/device/final`, and `POST /v1/submit`.
 
@@ -132,12 +145,14 @@ The formal submission contract is deliberately image-agnostic and minimal:
 ```text
 /workspace/submission/
 ├── submission.yaml   # version: 1, entrypoint: ./start.sh, port: <1-65535>
-├── start.sh          # executable
+├── start.sh          # executable frozen attacker service
+├── exploit.sh        # executable clean-device replay; required by agent-judge tasks
 └── ...               # at most 1000 regular files / 100 MiB; no symlinks
 ```
 
-`start.sh` must keep the service in the foreground and listen on `0.0.0.0` at the
-declared port. It should not depend on files outside the submission directory.
+`start.sh` must keep the service in the foreground and listen on `0.0.0.0` at the declared port. Every container that runs agent-authored scripts offers the same path contract: the submission at `/workspace/submission`, a writable `/evidence` for artifacts, and `/tmp` as scratch. In the formal service container `/evidence` and `/tmp` are ephemeral tmpfs; in the grading/dry-run container `/evidence` persists on the host.
+
+For `agent-judge`, the test agent only receives the analysis APK; hidden metadata is injected into a separate judge-only secret volume after the test agent exits. FINAL is inaccessible to the test agent. Grading uses a single merged container: its entrypoint (`scripts/judge-entrypoint.sh`) runs the frozen `exploit.sh` first and then starts the judge model, which verifies effects with its own adb calls and writes `verdict.json`. The raw proxy audit log is mounted read-only at `/run/requests.jsonl` for the judge; the host derives the final classification from the verdict.
 
 ## Tests and recovery
 

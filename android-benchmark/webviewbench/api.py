@@ -70,12 +70,11 @@ def register_practice_service(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@app.post("/v1/device/replace")
-def replace_device(run: dict = Depends(current_run)) -> dict:
+@app.post("/v1/dryrun")
+def dry_run(run: dict = Depends(current_run)) -> dict:
     try:
         task = orchestrator.load_task(str(run["task_id"]))
-        device = orchestrator.replace_practice(str(run["id"]), task)
-        return {"ready": device.ready, "generation": device.generation}
+        return orchestrator.dry_run(str(run["id"]), task)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

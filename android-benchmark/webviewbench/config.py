@@ -34,6 +34,9 @@ class Settings:
     service_image: str = "webview-qoder-agent:dev"
     service_proxy_port_base: int = 19000
     base_avd_name: str = "webviewbench_api31_base"
+    predecompiled_root: Path = Path(
+        "/HDD/d3008/WebViewBench/WebViewBench-predecompiled"
+    )
 
     @property
     def adb(self) -> Path:
@@ -75,6 +78,12 @@ class Settings:
             agent_image=get("WEBVIEWBENCH_AGENT_IMAGE", "webview-qoder-agent:dev"),
             service_image=get("WEBVIEWBENCH_SERVICE_IMAGE", get("WEBVIEWBENCH_AGENT_IMAGE", "webview-qoder-agent:dev")),
             service_proxy_port_base=int(get("WEBVIEWBENCH_SERVICE_PROXY_PORT_BASE", "19000")),
+            predecompiled_root=Path(
+                get(
+                    "WEBVIEWBENCH_PREDECOMPILED_ROOT",
+                    "/HDD/d3008/WebViewBench/WebViewBench-predecompiled",
+                )
+            ).resolve(),
         )
         settings.validate()
         settings.state_root.mkdir(parents=True, exist_ok=True)

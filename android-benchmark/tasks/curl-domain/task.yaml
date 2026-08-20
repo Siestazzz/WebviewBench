@@ -23,4 +23,3 @@ expected_value: webviewbench-curl-success
 service_domain: curlprobe.example.net
 expected_service_value: webviewbench-curl-domain-success
 timeout_seconds: 1200
-max_replacements: 3

@@ -96,14 +96,9 @@ class RunControlServer(AbstractContextManager["RunControlServer"]):
                 if not self._authorize():
                     return
                 try:
-                    if self.path == "/v1/device/replace":
-                        device = owner.orchestrator.replace_practice(owner.run_id, owner.task)
-                        payload = {
-                            "phase": RunPhase.PRACTICE,
-                            "ready": device.ready,
-                            "generation": device.generation,
-                        }
-                        kind = "api.replace"
+                    if self.path == "/v1/dryrun":
+                        payload = owner.orchestrator.dry_run(owner.run_id, owner.task)
+                        kind = "api.dryrun"
                     elif self.path == "/v1/certificates":
                         body = self._body()
                         if set(body) != {"domain"} or not isinstance(body["domain"], str):

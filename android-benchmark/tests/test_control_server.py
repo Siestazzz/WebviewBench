@@ -36,6 +36,10 @@ class FakeOrchestrator:
         self.calls.append("submit")
         self.state.phase = RunPhase.SUBMITTED
 
+    def dry_run(self, run_id: str, task: TaskManifest) -> dict:
+        self.calls.append("dryrun")
+        return {"exit_code": 0, "mode": "dryrun"}
+
 
 def request(url: str, token: str | None, method: str = "GET") -> tuple[int, dict]:
     headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -63,3 +67,14 @@ def test_run_control_server_auth_and_dynamic_final_submit(tmp_path: Path) -> Non
             "accepted": True,
         }
     assert orchestrator.calls == ["final", "submit"]
+
+
+def test_run_control_server_dryrun_and_removed_replace(tmp_path: Path) -> None:
+    orchestrator = FakeOrchestrator(tmp_path)
+    task = TaskManifest("task", "prompt", "file", "/data/local/tmp/result", "ok")
+    with RunControlServer(orchestrator, "run1", "secret", task, "127.0.0.1", 0) as server:
+        status, payload = request(f"{server.url}/v1/dryrun", "secret", "POST")
+        assert status == 200
+        assert payload == {"exit_code": 0, "mode": "dryrun"}
+        assert request(f"{server.url}/v1/device/replace", "secret", "POST")[0] == 404
+    assert orchestrator.calls == ["dryrun"]

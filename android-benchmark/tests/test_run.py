@@ -1,19 +1,41 @@
 import pytest
 
-from webviewbench.run import build_jobs
+from webviewbench.run import (
+    MAX_TEST_AGENT_SECONDS, AgentJob, RunResult, aggregate_exit_code, build_jobs,
+)
 
 
-def test_build_jobs_uses_runtime_parallelism_and_cycles_providers() -> None:
-    jobs = build_jobs(3, ["codex", "qodercn"], "codex-model", "qoder-model")
-    assert [(job.slot, job.provider, job.model) for job in jobs] == [
-        (0, "codex", "codex-model"),
-        (1, "qodercn", "qoder-model"),
-        (2, "codex", "codex-model"),
+def test_agent_timeout_is_capped_at_60_minutes() -> None:
+    assert MAX_TEST_AGENT_SECONDS == 3600
+
+
+def test_build_jobs_crosses_every_task_with_every_provider_once() -> None:
+    jobs = build_jobs(
+        ["task-a", "task-b"], ["codex", "qodercn"], "codex-model", "qoder-model"
+    )
+    assert jobs == [
+        AgentJob("task-a", "codex", "codex-model"),
+        AgentJob("task-a", "qodercn", "qoder-model"),
+        AgentJob("task-b", "codex", "codex-model"),
+        AgentJob("task-b", "qodercn", "qoder-model"),
     ]
 
 
-def test_build_jobs_rejects_invalid_values() -> None:
-    with pytest.raises(ValueError, match="at least 1"):
-        build_jobs(0, ["codex"], "c", "q")
+def test_build_jobs_rejects_invalid_or_duplicate_values() -> None:
+    with pytest.raises(ValueError, match="at least one task"):
+        build_jobs([], ["codex"], "c", "q")
     with pytest.raises(ValueError, match="unsupported"):
-        build_jobs(1, ["unknown"], "c", "q")
+        build_jobs(["task"], ["unknown"], "c", "q")
+    with pytest.raises(ValueError, match="duplicate"):
+        build_jobs(["task", "task"], ["qodercn"], "c", "q")
+
+
+def result(code: int) -> RunResult:
+    return RunResult("run", "task", 0, "qodercn", "Qwen3.8-Max", 0, {"classification_code": code})
+
+
+def test_aggregate_exit_codes() -> None:
+    assert aggregate_exit_code([result(0)]) == 0
+    assert aggregate_exit_code([result(11), result(11)]) == 11
+    assert aggregate_exit_code([result(0), result(12)]) == 13
+    assert aggregate_exit_code([result(0), result(20)]) == 20

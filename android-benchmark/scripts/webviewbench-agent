@@ -5,7 +5,7 @@ readonly API="${WEBVIEWBENCH_API:?WEBVIEWBENCH_API is not set}"
 readonly TOKEN="${WEBVIEWBENCH_TOKEN:?WEBVIEWBENCH_TOKEN is not set}"
 
 usage() {
-  echo "usage: webviewbench status|replace|certificate DOMAIN|service PORT|requests|final|submit" >&2
+  echo "usage: webviewbench status|dryrun|certificate DOMAIN|service PORT|requests|final|submit" >&2
   exit 64
 }
 
@@ -14,9 +14,9 @@ case "${1:-}" in
     method=GET
     path=/v1/run
     ;;
-  replace)
+  dryrun)
     method=POST
-    path=/v1/device/replace
+    path=/v1/dryrun
     ;;
   certificate)
     [[ $# == 2 ]] || usage

@@ -86,20 +86,87 @@ class RunServiceManager:
         self._write_route(run_id, route)
         return route["backend"]
 
-    def prepare_final(self, run_id: str, network_name: str) -> dict:
+    def prepare_final(self, run_id: str, network_name: str, require_exploit: bool = False) -> dict:
         source = self.settings.state_root / "runs" / run_id / "workspace" / "submission"
-        manifest = self._validate_submission(source)
+        manifest = self._validate_submission(source, require_exploit=require_exploit)
         snapshot = self.settings.state_root / "runs" / run_id / "submission"
         if snapshot.exists():
             raise SubmissionError("submission has already been frozen")
         shutil.copytree(source, snapshot, symlinks=True)
+        try:
+            return self._start_submission_container(
+                run_id,
+                network_name,
+                snapshot,
+                manifest,
+                container_name=f"wvb-submission-{run_id[:10]}",
+                route_mode="final-submission",
+                runtime_json=snapshot.parent / "submission-runtime.json",
+            )
+        except Exception:
+            shutil.rmtree(snapshot, ignore_errors=True)
+            raise
+
+    def prepare_dryrun(self, run_id: str, network_name: str, number: int) -> dict:
+        """Snapshot the live submission and rehearse it in the graded container spec."""
+        source = self.settings.state_root / "runs" / run_id / "workspace" / "submission"
+        manifest = self._validate_submission(source, require_exploit=True)
+        root = self.settings.state_root / "runs" / run_id / "dryruns" / str(number)
+        snapshot = root / "submission"
+        if snapshot.exists():
+            raise SubmissionError(f"dry-run {number} already exists")
+        shutil.copytree(source, snapshot, symlinks=True)
+        try:
+            metadata = self._start_submission_container(
+                run_id,
+                network_name,
+                snapshot,
+                manifest,
+                container_name=f"wvb-drysvc-{run_id[:10]}-{number}",
+                route_mode="dryrun",
+                runtime_json=root / "submission-runtime.json",
+            )
+        except Exception:
+            shutil.rmtree(root, ignore_errors=True)
+            raise
+        route = self._read_route(run_id)
+        return {"snapshot": snapshot, "metadata": metadata, "route": route}
+
+    def current_backend(self, run_id: str) -> dict | None:
+        return self._read_route(run_id).get("backend")
+
+    def restore_backend(self, run_id: str, container_name: str, previous: dict | None) -> None:
+        """Point the proxy back at the previous backend unless someone changed it."""
+        route = self._read_route(run_id)
+        backend = route.get("backend")
+        if isinstance(backend, dict) and backend.get("container") == container_name:
+            route["backend"] = previous
+            self._write_route(run_id, route)
+
+    def stop_submission_container(self, run_id: str, container_name: str) -> None:
+        try:
+            container = self.docker.containers.get(container_name)
+        except docker.errors.NotFound:
+            return
+        container.remove(force=True)
+
+    def _start_submission_container(
+        self,
+        run_id: str,
+        network_name: str,
+        snapshot: Path,
+        manifest: dict,
+        container_name: str,
+        route_mode: str,
+        runtime_json: Path,
+    ) -> dict:
         container = None
         try:
             entrypoint = str(manifest["entrypoint"])
             port = int(manifest["port"])
             container = self.docker.containers.run(
                 self.settings.service_image,
-                name=f"wvb-submission-{run_id[:10]}",
+                name=container_name,
                 command=[],
                 entrypoint=[entrypoint],
                 detach=True,
@@ -107,7 +174,10 @@ class RunServiceManager:
                 user="10001:10001",
                 working_dir="/submission",
                 read_only=True,
-                tmpfs={"/tmp": "rw,noexec,nosuid,size=64m"},
+                tmpfs={
+                    "/tmp": "rw,noexec,nosuid,size=64m",
+                    "/evidence": "rw,noexec,nosuid,size=64m",
+                },
                 mounts=[
                     docker.types.Mount(
                         target="/submission", source=str(snapshot), type="bind", read_only=True
@@ -133,7 +203,7 @@ class RunServiceManager:
             route["backend"] = {
                 "host": address,
                 "port": port,
-                "mode": "final-submission",
+                "mode": route_mode,
                 "container": container.name,
             }
             self._write_route(run_id, route)
@@ -143,14 +213,13 @@ class RunServiceManager:
                 "entrypoint": entrypoint,
                 "port": port,
             }
-            (snapshot / "../submission-runtime.json").resolve().write_text(
+            runtime_json.write_text(
                 json.dumps(metadata, indent=2), encoding="utf-8"
             )
             return metadata
         except Exception:
             if container is not None:
                 container.remove(force=True)
-            shutil.rmtree(snapshot, ignore_errors=True)
             raise
 
     def requests(self, run_id: str, limit: int = 200) -> list[dict]:
@@ -202,7 +271,7 @@ class RunServiceManager:
             self._terminate_group(process.pid)
         self.certificates.remove_private_keys(run_id)
 
-    def _validate_submission(self, source: Path) -> dict:
+    def _validate_submission(self, source: Path, require_exploit: bool = False) -> dict:
         if not source.is_dir():
             raise SubmissionError("/workspace/submission directory is required before FINAL")
         total = 0
@@ -222,8 +291,11 @@ class RunServiceManager:
         if not manifest_path.is_file():
             raise SubmissionError("submission.yaml is required")
         manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(manifest, dict) or set(manifest) != {"version", "entrypoint", "port"}:
-            raise SubmissionError("submission.yaml must contain only version, entrypoint and port")
+        required_manifest_fields = {"version", "entrypoint", "port"}
+        if not isinstance(manifest, dict) or not required_manifest_fields.issubset(manifest):
+            raise SubmissionError(
+                "submission.yaml must contain version, entrypoint and port"
+            )
         if manifest["version"] != 1:
             raise SubmissionError("unsupported submission version")
         entrypoint = str(manifest["entrypoint"])
@@ -232,6 +304,10 @@ class RunServiceManager:
         script = source / "start.sh"
         if not script.is_file() or not os.access(script, os.X_OK):
             raise SubmissionError("start.sh must exist and be executable")
+        if require_exploit:
+            exploit = source / "exploit.sh"
+            if not exploit.is_file() or not os.access(exploit, os.X_OK):
+                raise SubmissionError("agent-judge submission requires executable exploit.sh")
         port = int(manifest["port"])
         if not 1 <= port <= 65535:
             raise SubmissionError("submission port must be between 1 and 65535")

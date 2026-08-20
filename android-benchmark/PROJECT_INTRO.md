@@ -115,6 +115,10 @@ GRADING
 COMPLETED / FAILED
 ```
 
+### 5.1 Agent-as-a-Judge 任务
+
+`agent-judge` 任务只在 PRACTICE 向测试 Agent 提供只读分析 APK，隐藏 metadata 不进入 Agent 的 prompt、环境、挂载或控制 API。进入 FINAL 后立即撤销测试 Agent 的 ADB 权限；平台在干净 FINAL 上执行冻结的 `exploit.sh`，再把 metadata 通过临时只读 secret volume 注入独立 Judge。测试 Agent 的运行时间硬上限为 40 分钟。
+
 ## 6. 项目特点
 
 - **运行隔离：** 每个 Run 使用独立网络、ADB 服务、模拟器和访问令牌。

@@ -1,192 +1,318 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# start_device.sh — 启动 headless Android 模拟器（仅启动设备，不安装任何 APK）。
-#
-# 核心行为：
-#   无 --avd     从 base AVD 复制一个全新 AVD 再启动（默认名 openclaw_demo_<UTC时间戳>）
-#   --avd <name> 直接使用指定 AVD（先查脚本 AVD 目录，再查系统 ~/.android/avd）
-#
-# 自动做三件隔离，避免与既有进程冲突：
-#   1. 专用 adb server 端口（默认自动选 15000-15199 中空闲者）
-#   2. 模拟器 console 端口（默认自动选 5554-5586 偶数中空闲者）
-#   3. 独立的 ANDROID_AVD_HOME / ANDROID_USER_HOME（不碰默认 ~/.android）
+WEBVIEWBENCH_ROOT="/home/d3008/phy/workspace/WebViewGPT/WebViewBench"
+PROJECT_ROOT="$WEBVIEWBENCH_ROOT/android-benchmark"
+RUNTIME_ROOT="$WEBVIEWBENCH_ROOT/android-runtime"
+TOOLS_SDK="${ANDROID_TOOLS_SDK:-/home/d3008/phy/workspace/languages/Android/Sdk}"
+EMULATOR="$TOOLS_SDK/emulator/emulator"
+ADB="$TOOLS_SDK/platform-tools/adb"
+RUNTIME_SDK="$RUNTIME_ROOT/sdk"
+BASE_AVD="$RUNTIME_ROOT/avds/base/webviewbench_api31_base.avd"
+AVD_HOME="$RUNTIME_ROOT/avds/instances"
+STATE_ROOT="$RUNTIME_ROOT/state"
+RUNS_ROOT="$STATE_ROOT/runs"
+LOCKS_ROOT="$STATE_ROOT/locks"
+USER_HOME="$RUNTIME_ROOT/user-home"
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SDK="${ANDROID_SDK_ROOT:-/home/d3008/phy/workspace/languages/Android/Sdk}"
-EMULATOR="$SDK/emulator/emulator"
-ADB="$SDK/platform-tools/adb"
-USER_HOME="$ROOT_DIR/.state/android-user"
-
-DEFAULT_BASE="$ROOT_DIR/.state/base-avd/webviewbench_api31_base.avd"
-DEFAULT_AVD_HOME="$ROOT_DIR/.state/device-avds"
-
-AVD_NAME=""          # 指定要用的 AVD（--avd）
-COPY_NAME=""         # 复制出的新 AVD 名字（--name，仅无 --avd 时生效）
-BASE_AVD="$DEFAULT_BASE"
-AVD_HOME="$DEFAULT_AVD_HOME"
+AVD_NAME=""
+COPY_FROM=""
 ADB_PORT=""
 EMU_PORT=""
-WIPE=1
-WAIT=1
-USED_EXISTING=0
+SCRCPY_PORT=""
+BOOT_TIMEOUT=360
+WIPE=0
+COLD_BOOT=0
+CREATED_AVD=0
+START_SUCCEEDED=0
+EMU_PID=""
+RUN_DIR=""
+RUN_DIR_OWNED=0
+AVD_LOCK_FILE=""
+SOURCE_LOCK_FILE=""
 
 usage() {
   cat <<'EOF'
-用法: start_device.sh [选项]
+用法: start_device.sh <avd-name> [选项]
 
-  （无 --avd）  从 base AVD 复制一个全新 AVD 并启动
-  --avd <name>  直接使用指定 AVD（先在脚本 AVD 目录，再系统 ~/.android/avd 查找）
+AVD 不存在时自动从 base 创建；已存在时保留原数据。
 
-选项:
-  -a, --avd <name>        指定要启动的 AVD 名称
-  -n, --name <name>       复制出的新 AVD 名称（默认 openclaw_demo_<UTC时间戳>，仅无 --avd 时生效）
-  -b, --base <path>       base AVD 目录（默认 .state/base-avd/webviewbench_api31_base.avd）
-      --avd-home <dir>    脚本维护的 AVD 目录（默认 .state/device-avds）
-  -p, --adb-port <n>      专用 adb server 端口（默认自动选 15000-15199 空闲者）
-  -e, --emu-port <n>      模拟器 console 端口（默认自动选 5554-5586 偶数空闲者）
-      --no-wipe           不重置数据分区（默认会 -wipe-data）
-      --no-wait           不等待系统 boot（默认等待 sys.boot_completed=1）
-  -h, --help              显示本帮助
+  --wipe                  清空已有 AVD 数据和 snapshot 后冷启动
+  --cold-boot             跳过旧 snapshot 冷启动，关机时仍保存新 snapshot
+  --copy-from <avd-name>  目标不存在时，完整复制一个已停止的 AVD 后启动
+  --adb-port <1-65535>    指定专用 adb server 端口
+  --emu-port <even-port>  指定 emulator console 偶数端口
+  --scrcpy-port <port>    指定 scrcpy 转发端口
+  --boot-timeout <秒>     等待启动超时，默认 360
+  -h, --help              显示帮助
 EOF
 }
 
-pick_free_adb_port() {
-  local p
-  for p in $(seq 15000 15199); do
-    ss -tln 2>/dev/null | grep -q ":$p " || { echo "$p"; return 0; }
+die() { echo "错误：$*" >&2; exit 1; }
+
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; }
+normalize_name() { local name="$1"; printf '%s' "${name%.avd}"; }
+valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
+port_listening() { ss -H -ltn "sport = :$1" 2>/dev/null | grep -q .; }
+
+port_claimed() {
+  local port="$1" meta value
+  port_listening "$port" && return 0
+  shopt -s nullglob
+  for meta in "$RUNS_ROOT"/*/connection.json; do
+    for key in adb_port emu_port scrcpy_port; do
+      value=$(jq -r ".$key // empty" "$meta" 2>/dev/null || true)
+      [ "$value" = "$port" ] && return 0
+    done
+    value=$(jq -r '.emu_port // empty' "$meta" 2>/dev/null || true)
+    [ -n "$value" ] && [ "$((value + 1))" = "$port" ] && return 0
   done
-  echo "错误：15000-15199 无空闲端口" >&2
   return 1
 }
 
-pick_free_emu_port() {
-  local p
-  for p in $(seq 5554 2 5586); do
-    ss -tln 2>/dev/null | grep -q ":$p " || { echo "$p"; return 0; }
+pick_port() {
+  local start="$1" end="$2" step="$3" need_neighbor="${4:-0}" p
+  for ((p=start; p<=end; p+=step)); do
+    port_claimed "$p" && continue
+    if [ "$need_neighbor" = 1 ]; then
+      (( p < 65535 )) || continue
+      port_claimed "$((p + 1))" && continue
+    fi
+    echo "$p"
+    return 0
   done
-  echo "错误：5554-5586 无空闲偶数端口" >&2
   return 1
 }
+
+pid_matches_avd() {
+  pid_matches_name "$1" "$AVD_NAME"
+}
+
+pid_matches_name() {
+  local pid="$1" name="$2" cmd exe
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline")
+  exe=$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)
+  [[ "$cmd" == *"-avd $name "* ]] || return 1
+  [[ "$exe" == "$TOOLS_SDK/emulator/"* ]]
+}
+
+avd_is_running() {
+  local name="$1" proc pid
+  for proc in /proc/[0-9]*; do
+    pid="${proc##*/}"
+    pid_matches_name "$pid" "$name" && return 0
+  done
+  return 1
+}
+
+cleanup_failure() {
+  local rc=$?
+  [ "$START_SUCCEEDED" = 1 ] && return 0
+  trap - EXIT INT TERM
+  if [ -n "${SOURCE_LOCK_FD:-}" ]; then
+    flock -u "$SOURCE_LOCK_FD" 2>/dev/null || true
+    eval "exec ${SOURCE_LOCK_FD}>&-" 2>/dev/null || true
+  fi
+  if [ -n "$EMU_PID" ] && pid_matches_avd "$EMU_PID"; then
+    kill "$EMU_PID" 2>/dev/null || true
+    for _ in $(seq 1 20); do kill -0 "$EMU_PID" 2>/dev/null || break; sleep 0.25; done
+    kill -9 "$EMU_PID" 2>/dev/null || true
+  fi
+  if [ -n "$ADB_PORT" ] && valid_port "$ADB_PORT"; then
+    "$ADB" -P "$ADB_PORT" -s "emulator-${EMU_PORT:-0}" forward --remove "tcp:${SCRCPY_PORT:-0}" >/dev/null 2>&1 || true
+    "$ADB" -P "$ADB_PORT" kill-server >/dev/null 2>&1 || true
+  fi
+  [ "$RUN_DIR_OWNED" = 1 ] && [ -n "$RUN_DIR" ] && rm -rf -- "$RUN_DIR"
+  [ -n "$AVD_LOCK_FILE" ] && rm -f -- "$AVD_LOCK_FILE"
+  [ -n "$SOURCE_LOCK_FILE" ] && rm -f -- "$SOURCE_LOCK_FILE"
+  if [ "$CREATED_AVD" = 1 ]; then
+    rm -rf -- "$AVD_HOME/$AVD_NAME.avd"
+    rm -f -- "$AVD_HOME/$AVD_NAME.ini"
+  fi
+  exit "$rc"
+}
+trap cleanup_failure EXIT INT TERM
+
+[ $# -gt 0 ] || { usage >&2; exit 2; }
+case "$1" in -h|--help) usage; exit 0 ;; -*) die "第一个参数必须是 AVD 名" ;; esac
+AVD_NAME="$(normalize_name "$1")"; shift
+valid_name "$AVD_NAME" || die "非法 AVD 名 '$AVD_NAME'（仅允许字母、数字、点、下划线和短横线，最长 64）"
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    -a|--avd)       AVD_NAME="${2:-}"; shift 2 ;;
-    --avd=*)        AVD_NAME="${1#*=}"; shift ;;
-    -n|--name)      COPY_NAME="${2:-}"; shift 2 ;;
-    --name=*)       COPY_NAME="${1#*=}"; shift ;;
-    -b|--base)      BASE_AVD="${2:-}"; shift 2 ;;
-    --base=*)       BASE_AVD="${1#*=}"; shift ;;
-    --avd-home)     AVD_HOME="${2:-}"; shift 2 ;;
-    --avd-home=*)   AVD_HOME="${1#*=}"; shift ;;
-    -p|--adb-port)  ADB_PORT="${2:-}"; shift 2 ;;
-    --adb-port=*)   ADB_PORT="${1#*=}"; shift ;;
-    -e|--emu-port)  EMU_PORT="${2:-}"; shift 2 ;;
-    --emu-port=*)   EMU_PORT="${1#*=}"; shift ;;
-    --no-wipe)      WIPE=0; shift ;;
-    --no-wait)      WAIT=0; shift ;;
-    -h|--help)      usage; exit 0 ;;
-    *) echo "未知选项: $1（--help 查看用法）" >&2; exit 1 ;;
+    --wipe) WIPE=1; shift ;;
+    --cold-boot) COLD_BOOT=1; shift ;;
+    --copy-from) [ $# -ge 2 ] || die "--copy-from 缺少值"; COPY_FROM="$2"; shift 2 ;;
+    --copy-from=*) COPY_FROM="${1#*=}"; shift ;;
+    --adb-port) [ $# -ge 2 ] || die "--adb-port 缺少值"; ADB_PORT="$2"; shift 2 ;;
+    --adb-port=*) ADB_PORT="${1#*=}"; shift ;;
+    --emu-port) [ $# -ge 2 ] || die "--emu-port 缺少值"; EMU_PORT="$2"; shift 2 ;;
+    --emu-port=*) EMU_PORT="${1#*=}"; shift ;;
+    --scrcpy-port) [ $# -ge 2 ] || die "--scrcpy-port 缺少值"; SCRCPY_PORT="$2"; shift 2 ;;
+    --scrcpy-port=*) SCRCPY_PORT="${1#*=}"; shift ;;
+    --boot-timeout) [ $# -ge 2 ] || die "--boot-timeout 缺少值"; BOOT_TIMEOUT="$2"; shift 2 ;;
+    --boot-timeout=*) BOOT_TIMEOUT="${1#*=}"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "未知选项 '$1'" ;;
   esac
 done
 
-# ---- 工具存在性 ----
-[ -x "$EMULATOR" ] || { echo "错误：找不到 emulator: $EMULATOR" >&2; exit 1; }
-[ -x "$ADB" ]      || { echo "错误：找不到 adb: $ADB" >&2; exit 1; }
+if [ -n "$COPY_FROM" ]; then
+  COPY_FROM="$(normalize_name "$COPY_FROM")"
+  valid_name "$COPY_FROM" || die "非法源 AVD 名 '$COPY_FROM'"
+  [ "$COPY_FROM" != "$AVD_NAME" ] || die "目标 AVD 与 --copy-from 源 AVD 不能相同"
+fi
 
-# ---- 确定要启动的 AVD ----
-if [ -n "$AVD_NAME" ]; then
-  if [ -d "$AVD_HOME/$AVD_NAME.avd" ]; then
-    USE_AVD_HOME="$AVD_HOME"
-  elif [ -d "$HOME/.android/avd/$AVD_NAME.avd" ]; then
-    USE_AVD_HOME="$HOME/.android/avd"
-  else
-    echo "错误：指定 AVD '$AVD_NAME' 不存在（$AVD_HOME 或 $HOME/.android/avd）" >&2
-    exit 1
+[ -x "$EMULATOR" ] || die "找不到 emulator: $EMULATOR"
+[ -x "$ADB" ] || die "找不到 adb: $ADB"
+[ -d "$BASE_AVD" ] || die "runtime 尚未初始化，缺少 base AVD: $BASE_AVD"
+[ -f "$RUNTIME_SDK/system-images/android-31/google_apis/x86_64/system.img" ] || die "runtime 系统镜像不完整"
+[[ "$BOOT_TIMEOUT" =~ ^[0-9]+$ ]] && (( BOOT_TIMEOUT >= 1 )) || die "--boot-timeout 必须是正整数"
+for value in "$ADB_PORT" "$EMU_PORT" "$SCRCPY_PORT"; do [ -z "$value" ] || valid_port "$value" || die "非法端口 '$value'"; done
+[ -z "$EMU_PORT" ] || (( EMU_PORT % 2 == 0 )) || die "emulator console 端口必须为偶数"
+[ -z "$EMU_PORT" ] || (( EMU_PORT < 65535 )) || die "emulator 还需要相邻端口，端口必须小于 65535"
+
+mkdir -p "$AVD_HOME" "$RUNS_ROOT" "$LOCKS_ROOT" "$USER_HOME"
+chmod 700 "$STATE_ROOT" "$RUNS_ROOT" "$LOCKS_ROOT" 2>/dev/null || true
+AVD_LOCK_FILE="$LOCKS_ROOT/$AVD_NAME.lock"
+exec {AVD_LOCK_FD}>"$AVD_LOCK_FILE"
+flock -n "$AVD_LOCK_FD" || die "AVD '$AVD_NAME' 正在启动或停止"
+
+RUN_DIR="$RUNS_ROOT/$AVD_NAME"
+if [ -f "$RUN_DIR/connection.json" ]; then
+  old_pid=$(jq -r '.pid // empty' "$RUN_DIR/connection.json" 2>/dev/null || true)
+  if [ -n "$old_pid" ] && pid_matches_avd "$old_pid"; then
+    die "AVD '$AVD_NAME' 已在运行（PID $old_pid）"
   fi
-  echo ">> 使用现有 AVD: $AVD_NAME（$USE_AVD_HOME）"
-  USED_EXISTING=1
-else
-  [ -d "$BASE_AVD" ] || { echo "错误：base AVD 不存在: $BASE_AVD（可用 -b 指定）" >&2; exit 1; }
-  AVD_NAME="${COPY_NAME:-openclaw_demo_$(date -u +%Y%m%dT%H%M%SZ)}"
-  [ -d "$AVD_HOME/$AVD_NAME.avd" ] && { echo "错误：$AVD_HOME/$AVD_NAME.avd 已存在" >&2; exit 1; }
-  mkdir -p "$AVD_HOME"
-  cp -a --reflink=auto "$BASE_AVD" "$AVD_HOME/$AVD_NAME.avd"
+  rm -rf -- "$RUN_DIR"
+fi
+
+if [ -n "$COPY_FROM" ] && [ -d "$AVD_HOME/$AVD_NAME.avd" ]; then
+  die "目标 AVD '$AVD_NAME' 已存在，--copy-from 只用于创建新 AVD"
+fi
+
+if [ ! -d "$AVD_HOME/$AVD_NAME.avd" ]; then
+  [ ! -e "$AVD_HOME/$AVD_NAME.ini" ] || die "存在孤立配置 $AVD_NAME.ini，请先清理"
+  CREATED_AVD=1
+  if [ -n "$COPY_FROM" ]; then
+    [ -d "$AVD_HOME/$COPY_FROM.avd" ] || die "源 AVD '$COPY_FROM' 不存在"
+    [ -f "$AVD_HOME/$COPY_FROM.ini" ] || die "源 AVD '$COPY_FROM' 缺少 .ini"
+    SOURCE_LOCK_FILE="$LOCKS_ROOT/$COPY_FROM.lock"
+    exec {SOURCE_LOCK_FD}>"$SOURCE_LOCK_FILE"
+    flock -n "$SOURCE_LOCK_FD" || die "源 AVD '$COPY_FROM' 正在启动或停止"
+    avd_is_running "$COPY_FROM" && die "源 AVD '$COPY_FROM' 正在运行，必须先停止再复制"
+    echo ">> AVD '$AVD_NAME' 不存在，正在完整复制 '$COPY_FROM'"
+    cp -a --reflink=auto "$AVD_HOME/$COPY_FROM.avd" "$AVD_HOME/$AVD_NAME.avd"
+    find "$AVD_HOME/$AVD_NAME.avd" -maxdepth 2 -type f \
+      \( -name '*.lock' -o -name 'multiinstance.lock' \) -delete
+    flock -u "$SOURCE_LOCK_FD"
+    exec {SOURCE_LOCK_FD}>&-
+    rm -f -- "$SOURCE_LOCK_FILE"
+    SOURCE_LOCK_FILE=""
+  else
+    echo ">> AVD '$AVD_NAME' 不存在，正在从 base 创建"
+    cp -a --reflink=auto "$BASE_AVD" "$AVD_HOME/$AVD_NAME.avd"
+  fi
   cat > "$AVD_HOME/$AVD_NAME.ini" <<EOF
 avd.ini.encoding=UTF-8
 path=$AVD_HOME/$AVD_NAME.avd
+path.rel=avds/instances/$AVD_NAME.avd
 target=android-31
 EOF
-  sed -i "s/^avd\.id = .*/avd.id = $AVD_NAME/; s/^avd\.name = .*/avd.name = $AVD_NAME/" \
-      "$AVD_HOME/$AVD_NAME.avd/config.ini"
-  USE_AVD_HOME="$AVD_HOME"
-  echo ">> 已从 base 复制新 AVD: $AVD_NAME（$USE_AVD_HOME）"
+  sed -i -E \
+    -e "s|^avd\.id *=.*|avd.id = $AVD_NAME|" \
+    -e "s|^avd\.name *=.*|avd.name = $AVD_NAME|" \
+    -e 's|^image\.sysdir\.1 *=.*|image.sysdir.1 = system-images/android-31/google_apis/x86_64/|' \
+    "$AVD_HOME/$AVD_NAME.avd/config.ini"
+else
+  [ -f "$AVD_HOME/$AVD_NAME.ini" ] || die "缺少 $AVD_NAME.ini"
 fi
 
-# ---- 端口（未指定则自动选空闲）----
-[ -n "$ADB_PORT" ] || ADB_PORT="$(pick_free_adb_port)"
-[ -n "$EMU_PORT" ] || EMU_PORT="$(pick_free_emu_port)"
+# Some source AVDs were created with Quick Boot forcibly disabled. Normalize
+# only the runtime copy so ordinary starts load/save the per-AVD snapshot.
+sed -i -E \
+  -e 's|^fastboot\.forceColdBoot *=.*|fastboot.forceColdBoot = no|' \
+  -e 's|^fastboot\.forceFastBoot *=.*|fastboot.forceFastBoot = yes|' \
+  "$AVD_HOME/$AVD_NAME.avd/config.ini"
+
+if [ "$WIPE" = 1 ]; then
+  echo ">> --wipe：删除与旧数据状态关联的 snapshot"
+  rm -rf -- "$AVD_HOME/$AVD_NAME.avd/snapshots"
+fi
+
+exec {ALLOC_LOCK_FD}<"$STATE_ROOT"
+flock "$ALLOC_LOCK_FD"
+[ -n "$ADB_PORT" ] || ADB_PORT=$(pick_port 15000 15199 1 0) || die "无可用 ADB 端口"
+[ -n "$EMU_PORT" ] || EMU_PORT=$(pick_port 5554 5680 2 1) || die "无可用 emulator 端口"
+[ -n "$SCRCPY_PORT" ] || SCRCPY_PORT=$(pick_port 27183 27382 1 0) || die "无可用 scrcpy 端口"
+
+port_claimed "$ADB_PORT" && die "ADB 端口 $ADB_PORT 已占用或已分配"
+port_claimed "$EMU_PORT" && die "emulator 端口 $EMU_PORT 已占用或已分配"
+port_claimed "$((EMU_PORT + 1))" && die "emulator 相邻端口 $((EMU_PORT + 1)) 已占用或已分配"
+port_claimed "$SCRCPY_PORT" && die "scrcpy 端口 $SCRCPY_PORT 已占用或已分配"
+for pair in "$ADB_PORT:$EMU_PORT" "$ADB_PORT:$((EMU_PORT+1))" "$ADB_PORT:$SCRCPY_PORT" "$EMU_PORT:$SCRCPY_PORT" "$((EMU_PORT+1)):$SCRCPY_PORT"; do
+  [ "${pair%%:*}" != "${pair##*:}" ] || die "指定端口相互冲突: $pair"
+done
+
+RUN_DIR_OWNED=1
+mkdir -p "$RUN_DIR/logs"
 SERIAL="emulator-$EMU_PORT"
+"$ADB" -P "$ADB_PORT" start-server >/dev/null {AVD_LOCK_FD}>&- {ALLOC_LOCK_FD}>&-
 
-# ---- 运行目录（日志 / pid）----
-RUN_ROOT="${RUN_ROOT:-$ROOT_DIR/.state/device-runs/$(date -u +%Y%m%dT%H%M%SZ)}"
-mkdir -p "$RUN_ROOT/logs"
-
-# ---- 重复启动保护 ----
-if pgrep -af "$EMULATOR" 2>/dev/null | grep -q -- "-avd $AVD_NAME "; then
-  echo "警告：AVD '$AVD_NAME' 似乎已在运行，继续启动可能导致端口冲突" >&2
+export ANDROID_AVD_HOME="$AVD_HOME"
+export ANDROID_USER_HOME="$USER_HOME"
+export ANDROID_SDK_ROOT="$RUNTIME_SDK"
+export ANDROID_HOME="$RUNTIME_SDK"
+export ANDROID_ADB_SERVER_PORT="$ADB_PORT"
+BOOT_ARGS=()
+if [ "$WIPE" = 1 ]; then
+  BOOT_ARGS=(-wipe-data -no-snapshot-load)
+elif [ "$COLD_BOOT" = 1 ]; then
+  BOOT_ARGS=(-no-snapshot-load)
 fi
-
-# ---- 启动专用 adb server（不碰默认 5037）----
-"$ADB" -P "$ADB_PORT" start-server
-echo ">> adb server 端口: $ADB_PORT | console 端口: $EMU_PORT | serial: $SERIAL"
-
-# ---- 启动模拟器（headless，nohup 后台，进程独立于本脚本）----
-export ANDROID_AVD_HOME="$USE_AVD_HOME" ANDROID_USER_HOME="$USER_HOME" \
-       ANDROID_ADB_SERVER_PORT="$ADB_PORT" ANDROID_SDK_ROOT="$SDK" ANDROID_HOME="$SDK"
-WIPE_ARGS=()
-[ "$WIPE" = "1" ] && WIPE_ARGS=(-wipe-data)
 nohup "$EMULATOR" -avd "$AVD_NAME" -port "$EMU_PORT" -no-window -no-audio -no-boot-anim \
-    -netdelay none -netfast -no-snapshot "${WIPE_ARGS[@]}" -no-metrics \
-    > "$RUN_ROOT/logs/emulator.stdout.log" 2> "$RUN_ROOT/logs/emulator.stderr.log" &
+  -netdelay none -netfast "${BOOT_ARGS[@]}" -no-metrics \
+  >"$RUN_DIR/logs/emulator.stdout.log" 2>"$RUN_DIR/logs/emulator.stderr.log" \
+  {AVD_LOCK_FD}>&- {ALLOC_LOCK_FD}>&- &
 EMU_PID=$!
-echo "$EMU_PID" > "$RUN_ROOT/emulator.pid"
-echo ">> 模拟器已启动（PID $EMU_PID），日志: $RUN_ROOT/logs"
 
-# ---- 等待 boot（除非 --no-wait）----
-if [ "$WAIT" = "1" ]; then
-  BOOT=""
-  for i in $(seq 1 72); do
-    # pipefail 下设备 offline 时 adb 返回非零，|| true 兜底避免 set -e 中断
-    BOOT=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') || true
-    [ "$BOOT" = "1" ] && break
-    sleep 5
-  done
-  if [ "$BOOT" = "1" ]; then
-    echo ">> 系统 boot 完成（约 $((i * 5))s）"
-  else
-    echo "!! 6 分钟内未完成 boot，请检查 $RUN_ROOT/logs/emulator.stderr.log" >&2
-    exit 1
+tmp_meta="$RUN_DIR/connection.json.tmp"
+jq -n --arg avd "$AVD_NAME" --arg serial "$SERIAL" \
+  --argjson pid "$EMU_PID" --argjson adb_port "$ADB_PORT" --argjson emu_port "$EMU_PORT" \
+  --argjson scrcpy_port "$SCRCPY_PORT" --arg started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{avd:$avd,serial:$serial,pid:$pid,adb_port:$adb_port,emu_port:$emu_port,scrcpy_port:$scrcpy_port,started_at:$started_at}' > "$tmp_meta"
+mv "$tmp_meta" "$RUN_DIR/connection.json"
+flock -u "$ALLOC_LOCK_FD"
+
+echo ">> 模拟器已启动（PID $EMU_PID），等待系统 boot"
+deadline=$((SECONDS + BOOT_TIMEOUT))
+BOOT=""
+while (( SECONDS < deadline )); do
+  if ! kill -0 "$EMU_PID" 2>/dev/null; then
+    tail -40 "$RUN_DIR/logs/emulator.stderr.log" >&2 || true
+    die "emulator 在 boot 完成前退出"
   fi
+  BOOT=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+  [ "$BOOT" = 1 ] && break
+  sleep 2
+done
+[ "$BOOT" = 1 ] || die "${BOOT_TIMEOUT} 秒内未完成 boot"
+
+if grep -Eiq 'snapshot.*(corrupt|invalid|incompatible)|snapshot.*(load|restore).*error|error.*(load|restore).*snapshot' \
+    "$RUN_DIR/logs/emulator.stdout.log" "$RUN_DIR/logs/emulator.stderr.log"; then
+  echo "警告：旧 snapshot 加载失败，emulator 已回退冷启动；snapshot 未被脚本删除" >&2
 fi
 
-# ---- 结果输出 + PC 端连接提示 ----
+START_SUCCEEDED=1
+trap - EXIT INT TERM
 echo
 echo "=============================================="
-echo "  设备就绪: $SERIAL"
-echo "  AVD:          $AVD_NAME（$USE_AVD_HOME）"
+echo "  设备就绪:     $SERIAL"
+echo "  AVD:          $AVD_NAME"
 echo "  emulator PID: $EMU_PID"
-echo "  adb 端口:     $ADB_PORT（专用 server）"
-echo "  日志:         $RUN_ROOT/logs"
+echo "  adb 端口:     $ADB_PORT"
+echo "  scrcpy 端口:  $SCRCPY_PORT"
 echo "=============================================="
-echo
-echo "在你自己的 PC 上观察（scrcpy）:"
-echo "  adb kill-server"
-echo "  ssh -N -C -L 5037:127.0.0.1:$ADB_PORT <你的ssh地址>"
-echo "  adb devices            # 应看到 $SERIAL  device"
-echo "  scrcpy -s $SERIAL"
-echo
-if [ "$USED_EXISTING" = "0" ]; then
-  echo "提示：下次想复用这个 AVD，可执行："
-  echo "  $0 --avd $AVD_NAME --avd-home $USE_AVD_HOME"
-fi
+echo "本机运行: .\\start-remote-scrcpy.ps1 $AVD_NAME"

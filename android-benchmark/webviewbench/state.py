@@ -42,8 +42,9 @@ class StateStore:
                     created_at TEXT NOT NULL,
                     deadline TEXT NOT NULL,
                     replacements INTEGER NOT NULL DEFAULT 0,
-                    max_replacements INTEGER NOT NULL,
+                    max_replacements INTEGER NOT NULL DEFAULT 0,
                     generation INTEGER NOT NULL DEFAULT 0,
+                    dryruns INTEGER NOT NULL DEFAULT 0,
                     device_json TEXT,
                     end_reason TEXT,
                     error TEXT
@@ -64,6 +65,14 @@ class StateStore:
                 );
                 """
             )
+            columns = {
+                row["name"]
+                for row in db.execute("PRAGMA table_info(runs)").fetchall()
+            }
+            if "dryruns" not in columns:
+                db.execute(
+                    "ALTER TABLE runs ADD COLUMN dryruns INTEGER NOT NULL DEFAULT 0"
+                )
 
     @staticmethod
     def hash_token(token: str) -> str:
@@ -76,13 +85,13 @@ class StateStore:
         slot: int,
         token: str,
         timeout_seconds: int,
-        max_replacements: int,
     ) -> dict[str, Any]:
         created = datetime.now(UTC)
         deadline = created + timedelta(seconds=timeout_seconds)
         with self._lock, self._connect() as db:
             db.execute(
-                "INSERT INTO runs(id, task_id, phase, slot, token_hash, created_at, deadline, max_replacements) VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO runs(id, task_id, phase, slot, token_hash, created_at, deadline,"
+                " replacements, max_replacements, dryruns) VALUES(?,?,?,?,?,?,?,0,0,0)",
                 (
                     run_id,
                     task_id,
@@ -91,7 +100,6 @@ class StateStore:
                     self.hash_token(token),
                     created.isoformat(),
                     deadline.isoformat(),
-                    max_replacements,
                 ),
             )
         self.add_event(run_id, "run.created", {"slot": slot, "task_id": task_id})
@@ -144,22 +152,35 @@ class StateStore:
         self.add_event(run_id, "device.updated", {"device": device})
         return self.get_run(run_id)
 
-    def next_generation(self, run_id: str, replacement: bool = False) -> int:
+    def next_generation(self, run_id: str) -> int:
         with self._lock, self._connect() as db:
             current = db.execute(
-                "SELECT generation, replacements, max_replacements FROM runs WHERE id=?", (run_id,)
+                "SELECT generation FROM runs WHERE id=?", (run_id,)
             ).fetchone()
             if current is None:
                 raise KeyError(run_id)
-            if replacement and current["replacements"] >= current["max_replacements"]:
-                raise ValueError("practice replacement quota exhausted")
-            replacements = current["replacements"] + (1 if replacement else 0)
             generation = current["generation"] + 1
             db.execute(
-                "UPDATE runs SET generation=?, replacements=? WHERE id=?",
-                (generation, replacements, run_id),
+                "UPDATE runs SET generation=? WHERE id=?",
+                (generation, run_id),
             )
         return generation
+
+    def next_dryrun(self, run_id: str, cap: int = 100) -> int:
+        with self._lock, self._connect() as db:
+            current = db.execute(
+                "SELECT dryruns FROM runs WHERE id=?", (run_id,)
+            ).fetchone()
+            if current is None:
+                raise KeyError(run_id)
+            number = current["dryruns"] + 1
+            if number > cap:
+                raise ValueError("dry-run attempt limit reached")
+            db.execute(
+                "UPDATE runs SET dryruns=? WHERE id=?",
+                (number, run_id),
+            )
+        return number
 
     def add_event(self, run_id: str, kind: str, payload: dict[str, Any]) -> None:
         with self._connect() as db:

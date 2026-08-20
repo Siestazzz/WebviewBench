@@ -17,4 +17,3 @@ expected_value: webviewbench-smoke-success
 service_domain: certprobe.example.net
 expected_service_value: webviewbench-service-success
 timeout_seconds: 1200
-max_replacements: 3

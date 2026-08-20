@@ -1,0 +1,1 @@
+Build the requested self-contained service under /workspace/submission. Test it in PRACTICE with `webviewbench service PORT` and `webviewbench certificate DOMAIN`, then run `webviewbench final` and `webviewbench submit`.
