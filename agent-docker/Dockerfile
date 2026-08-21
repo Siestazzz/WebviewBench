@@ -24,9 +24,9 @@ RUN curl --fail --location --retry 3 \
     && ln -s /opt/jadx/bin/jadx /usr/local/bin/jadx \
     && rm /tmp/jadx.zip
 
-# Keep both agent CLIs in the image so benchmarks can choose the provider at run
+# Keep all agent CLIs in the image so benchmarks can choose the provider at run
 # time. Versions are pinned by the built image digest in a real benchmark run.
-RUN npm install --global @openai/codex @qodercn-ai/qoderclicn
+RUN npm install --global @anthropic-ai/claude-code @openai/codex @qodercn-ai/qoderclicn
 
 RUN useradd --create-home --uid 10001 --shell /bin/bash agent \
     && mkdir -p /workspace /logs /state \
@@ -38,6 +38,7 @@ COPY --chmod=755 self-test.sh /usr/local/bin/agent-self-test
 USER agent
 WORKDIR /workspace
 ENV HOME=/state/home \
+    DISABLE_AUTOUPDATER=1 \
     PATH=/opt/jadx/bin:${PATH}
 
 ENTRYPOINT ["/usr/local/bin/agent-entrypoint"]

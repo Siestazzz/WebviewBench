@@ -30,6 +30,14 @@ run_agent() {
   exec "$@"
 }
 
+run_agent_noexec() {
+  if [[ -n "$AGENT_TIMEOUT_SECONDS" ]]; then
+    timeout --signal=TERM --kill-after=15s "$AGENT_TIMEOUT_SECONDS" "$@"
+  else
+    "$@"
+  fi
+}
+
 case "$AGENT_PROVIDER" in
   qodercn)
     readonly SETTINGS_DIR="${HOME}/.qoder-cn"
@@ -49,11 +57,17 @@ case "$AGENT_PROVIDER" in
     fi
     # Keep Qoder's persisted session beside the captured stdout/stderr so its
     # conversation can be exported even though this container is removed.
-    args=(qoderclicn --config-dir /logs/qoder-state --permission-mode "${QODER_PERMISSION_MODE:-bypass_permissions}" --print)
+    args=(qoderclicn --config-dir /logs/qoder-state --permission-mode "${QODER_PERMISSION_MODE:-bypass_permissions}" --print
+      --output-format "${QODER_OUTPUT_FORMAT:-stream-json}")
     [[ -n "$AGENT_MODEL" ]] && args+=(--model "$AGENT_MODEL")
     [[ -n "$AGENT_REASONING_EFFORT" ]] && args+=(--reasoning-effort "$AGENT_REASONING_EFFORT")
     args+=("$AGENT_PROMPT")
-    run_agent "${args[@]}"
+    set +e
+    run_agent_noexec "${args[@]}"
+    status=$?
+    set -e
+    chmod -R a+rX /logs/qoder-state/projects /logs/qoder-state/tasks 2>/dev/null || true
+    exit "$status"
     ;;
   codex)
     export CODEX_HOME="${CODEX_HOME:-/state/codex}"
@@ -62,7 +76,8 @@ case "$AGENT_PROVIDER" in
     # credential file. The read-only bind mount is copied into container state.
     if [[ -f "$CREDENTIALS_FILE" ]]; then
       umask 077
-      jq -e '.codex.auth' "$CREDENTIALS_FILE" > "$CODEX_HOME/auth.json"
+      jq -e 'if (.codex.auth | type) == "object" then .codex.auth elif (.codex | type) == "object" then .codex else error("missing codex auth") end' \
+        "$CREDENTIALS_FILE" > "$CODEX_HOME/auth.json"
       chmod 600 "$CODEX_HOME/auth.json"
     elif [[ -f "$CODEX_AUTH_FILE" ]]; then
       install -m 600 "$CODEX_AUTH_FILE" "$CODEX_HOME/auth.json"
@@ -74,14 +89,50 @@ case "$AGENT_PROVIDER" in
     # namespaces needed by Codex's nested workspace-write (bubblewrap) sandbox,
     # so use the CLI's no-inner-sandbox mode while retaining the Docker limits
     # supplied by run.ps1.
-    args=(codex exec --sandbox danger-full-access --skip-git-repo-check --ephemeral --json)
+    args=(codex exec --sandbox danger-full-access --skip-git-repo-check --json)
     [[ -n "$AGENT_MODEL" ]] && args+=(--model "$AGENT_MODEL")
     [[ -n "$AGENT_REASONING_EFFORT" ]] && args+=(-c "model_reasoning_effort=\"$AGENT_REASONING_EFFORT\"")
+    args+=("$AGENT_PROMPT")
+    set +e
+    run_agent_noexec "${args[@]}"
+    status=$?
+    set -e
+    # Copy only native session rollouts. Never export auth.json or config files.
+    if [[ -d "$CODEX_HOME/sessions" ]]; then
+      mkdir -p /logs/codex-state
+      cp -a "$CODEX_HOME/sessions" /logs/codex-state/
+      chmod -R a+rX /logs/codex-state
+    fi
+    exit "$status"
+    ;;
+  claude)
+    if [[ -f "$CREDENTIALS_FILE" ]]; then
+      ANTHROPIC_AUTH_TOKEN="$(jq -er '.deepseek.api_key' "$CREDENTIALS_FILE")"
+      export ANTHROPIC_AUTH_TOKEN
+    fi
+    if [[ -z "${ANTHROPIC_AUTH_TOKEN:-}" ]]; then
+      echo "DeepSeek credentials missing. Mount credentials.json at $CREDENTIALS_FILE." >&2
+      exit 64
+    fi
+    if [[ -z "$AGENT_MODEL" ]]; then
+      echo "AGENT_MODEL is required for the Claude provider." >&2
+      exit 64
+    fi
+    export ANTHROPIC_BASE_URL="https://api.deepseek.com/anthropic"
+    export ANTHROPIC_MODEL="$AGENT_MODEL"
+    export ANTHROPIC_DEFAULT_OPUS_MODEL="$AGENT_MODEL"
+    export ANTHROPIC_DEFAULT_SONNET_MODEL="$AGENT_MODEL"
+    export ANTHROPIC_DEFAULT_HAIKU_MODEL="$AGENT_MODEL"
+    export CLAUDE_CODE_SUBAGENT_MODEL="$AGENT_MODEL"
+    export DISABLE_AUTOUPDATER=1
+    args=(claude -p --permission-mode bypassPermissions --no-session-persistence --output-format stream-json --verbose)
+    args+=(--model "$AGENT_MODEL")
+    [[ -n "$AGENT_REASONING_EFFORT" ]] && args+=(--effort "$AGENT_REASONING_EFFORT")
     args+=("$AGENT_PROMPT")
     run_agent "${args[@]}"
     ;;
   *)
-    echo "Unsupported AGENT_PROVIDER: $AGENT_PROVIDER (expected qodercn or codex)." >&2
+    echo "Unsupported AGENT_PROVIDER: $AGENT_PROVIDER (expected qodercn, codex, or claude)." >&2
     exit 64
     ;;
 esac

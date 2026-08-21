@@ -90,9 +90,9 @@ class AgentRunner:
         codex_auth: Path | None = None,
         timeout_seconds: int = 600,
     ) -> int:
-        if provider not in {"codex", "qodercn"}:
+        if provider not in {"claude", "codex", "qodercn"}:
             raise ValueError(f"unsupported provider: {provider}")
-        if provider == "qodercn" and not credentials.is_file():
+        if provider in {"claude", "qodercn"} and not credentials.is_file():
             raise FileNotFoundError(credentials)
         if provider == "codex" and (codex_auth is None or not codex_auth.is_file()):
             raise FileNotFoundError(codex_auth)
@@ -165,7 +165,7 @@ class AgentRunner:
                 environment["CODEX_AUTH_FILE"] = "/run/codex-secret/auth.json"
             else:
                 secret_volume = self._prepare_secret_volume(
-                    run_id, "qoder-credentials", credentials, "credentials.json"
+                    run_id, f"{provider}-credentials", credentials, "credentials.json"
                 )
                 volumes[secret_volume.name] = {
                     "bind": "/run/secrets",

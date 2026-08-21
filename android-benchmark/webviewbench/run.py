@@ -39,23 +39,24 @@ def build_jobs(
     providers: list[str],
     codex_model: str,
     qoder_model: str,
+    claude_model: str,
 ) -> list[AgentJob]:
     if parallel < 1:
         raise ValueError("parallel must be at least 1")
     if not providers:
         raise ValueError("at least one provider is required")
-    invalid = sorted(set(providers) - {"codex", "qodercn"})
+    invalid = sorted(set(providers) - {"claude", "codex", "qodercn"})
     if invalid:
         raise ValueError(f"unsupported providers: {', '.join(invalid)}")
     return [
         AgentJob(
             slot=slot,
             provider=providers[slot % len(providers)],
-            model=(
-                codex_model
-                if providers[slot % len(providers)] == "codex"
-                else qoder_model
-            ),
+            model={
+                "codex": codex_model,
+                "qodercn": qoder_model,
+                "claude": claude_model,
+            }[providers[slot % len(providers)]],
         )
         for slot in range(parallel)
     ]
@@ -125,6 +126,7 @@ def run_benchmark(
     codex_auth: Path,
     codex_model: str,
     qoder_model: str,
+    claude_model: str,
     reasoning_effort: str,
     agent_timeout: int,
 ) -> list[RunResult]:
@@ -132,11 +134,27 @@ def run_benchmark(
         raise ValueError(
             f"parallel={parallel} exceeds configured host capacity {settings.max_concurrency}"
         )
-    jobs = build_jobs(parallel, providers, codex_model, qoder_model)
+    jobs = build_jobs(parallel, providers, codex_model, qoder_model, claude_model)
     if any(job.provider == "codex" for job in jobs) and not codex_auth.is_file():
         raise FileNotFoundError(f"project-local Codex auth not found: {codex_auth}")
     if any(job.provider == "qodercn" for job in jobs) and not credentials.is_file():
         raise FileNotFoundError(f"project-local Qoder credentials not found: {credentials}")
+    if any(job.provider == "claude" for job in jobs):
+        if not credentials.is_file():
+            raise FileNotFoundError(
+                f"project-local DeepSeek credentials not found: {credentials}"
+            )
+        try:
+            payload = json.loads(credentials.read_text(encoding="utf-8"))
+            api_key = payload["deepseek"]["api_key"]
+        except (json.JSONDecodeError, KeyError, TypeError) as exc:
+            raise ValueError(
+                f"DeepSeek API key missing from project credentials: {credentials}"
+            ) from exc
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise ValueError(
+                f"DeepSeek API key missing from project credentials: {credentials}"
+            )
 
     orchestrator = Orchestrator(settings)
     with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as pool:
@@ -158,10 +176,12 @@ def run_benchmark(
 
 def _providers(value: str) -> list[str]:
     providers = [item.strip() for item in value.split(",") if item.strip()]
-    invalid = sorted(set(providers) - {"codex", "qodercn"})
+    invalid = sorted(set(providers) - {"claude", "codex", "qodercn"})
     if not providers or invalid:
         detail = f" unsupported: {', '.join(invalid)}" if invalid else ""
-        raise argparse.ArgumentTypeError(f"use comma-separated codex,qodercn providers;{detail}")
+        raise argparse.ArgumentTypeError(
+            f"use comma-separated claude,codex,qodercn providers;{detail}"
+        )
     return providers
 
 
@@ -180,12 +200,13 @@ def main(raw_args: list[str] | None = None) -> None:
         "--providers",
         type=_providers,
         default=["codex"],
-        help="comma-separated provider cycle, for example codex,qodercn",
+        help="comma-separated provider cycle, for example codex,qodercn,claude",
     )
     run.add_argument("--credentials", type=Path, default=PROJECT_CREDENTIALS)
     run.add_argument("--codex-auth", type=Path, default=PROJECT_CODEX_AUTH)
     run.add_argument("--codex-model", default="gpt-5.5")
     run.add_argument("--qoder-model", default="Qwen3.7-Max")
+    run.add_argument("--claude-model", default="deepseek-v4-flash")
     run.add_argument("--reasoning-effort", default="high")
     run.add_argument("--agent-timeout", type=int, default=600)
 
@@ -206,6 +227,7 @@ def main(raw_args: list[str] | None = None) -> None:
         args.codex_auth.resolve(),
         args.codex_model,
         args.qoder_model,
+        args.claude_model,
         args.reasoning_effort,
         args.agent_timeout,
     )

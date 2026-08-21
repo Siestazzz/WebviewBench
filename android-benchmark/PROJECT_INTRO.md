@@ -145,7 +145,9 @@ COMPLETED / FAILED
 ./scripts/wvb run \
   --task write-file \
   --parallel 3 \
-  --providers codex,qodercn \
+  --providers codex,qodercn,claude \
+  --claude-model deepseek-v4-flash \
+  --reasoning-effort medium \
   --agent-timeout 600
 ```
 

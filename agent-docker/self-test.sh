@@ -16,6 +16,9 @@ qoderclicn --version
 echo '== codex cli =='
 codex --version
 
+echo '== claude code cli =='
+claude --version
+
 echo '== file read/write =='
 printf '%s\n' "$TEST_VALUE" > "$TEST_FILE"
 test "$(<"$TEST_FILE")" = "$TEST_VALUE"

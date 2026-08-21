@@ -76,7 +76,12 @@ Expected project-local credential files are:
 ```
 
 They are ignored by git. The runner checks that the credential required by the selected
-provider exists before allocating a device.
+provider exists before allocating a device. For Claude Code backed by DeepSeek,
+`.secrets/agent-credentials.json` must contain:
+
+```json
+{"deepseek": {"api_key": "replace-with-your-deepseek-api-key"}}
+```
 
 ## Run agents with runtime-selected concurrency
 
@@ -84,18 +89,20 @@ Use the single `run` entry point. `--parallel` controls the number of simultaneo
 `--providers` is a comma-separated cycle used to fill those slots.
 
 ```bash
-# Three agents: Codex, Qoder, Codex
+# Three agents: Codex, Qoder, Claude Code backed by DeepSeek
 ./scripts/wvb run \
   --task write-file \
   --parallel 3 \
-  --providers codex,qodercn \
+  --providers codex,qodercn,claude \
   --codex-model gpt-5.5 \
   --qoder-model Qwen3.7-Max \
+  --claude-model deepseek-v4-flash \
+  --reasoning-effort medium \
   --agent-timeout 600
 ```
 
-For three Codex runs, use `--providers codex`; for three Qoder runs, use
-`--providers qodercn`. The runtime value must not exceed the host safety capacity
+For a single provider use `--providers codex`, `--providers qodercn`, or
+`--providers claude`. The runtime value must not exceed the host safety capacity
 `WEBVIEWBENCH_MAX_CONCURRENCY`, which defaults to 8 and can be overridden in a
 project-local `.env`.
 
