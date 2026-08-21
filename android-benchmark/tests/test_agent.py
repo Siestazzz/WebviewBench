@@ -24,15 +24,19 @@ def test_model_volumes_expose_only_agent_inputs(tmp_path: Path) -> None:
     runner = object.__new__(AgentRunner)
     runner.settings = SimpleNamespace(project_root=tmp_path / "project")
     workspace = tmp_path / "run" / "workspace"
+    evidence = tmp_path / "run" / "practice-evidence"
     logs = tmp_path / "run" / "logs"
+    state = tmp_path / "run" / "test-state"
     apk = tmp_path / "docs" / "target.apk"
     decompile = tmp_path / "predecompiled" / "sample"
 
-    volumes = runner._model_volumes(workspace, logs, apk, decompile)
+    volumes = runner._model_volumes(workspace, evidence, logs, state, apk, decompile)
 
     assert {entry["bind"] for entry in volumes.values()} == {
         "/workspace",
+        "/evidence",
         "/logs",
+        "/state",
         "/usr/local/bin/webviewbench",
         "/inputs/target.apk",
         "/inputs/decompile",
@@ -43,7 +47,7 @@ def test_model_volumes_expose_only_agent_inputs(tmp_path: Path) -> None:
     assert "metadata" not in serialized
     assert "judge-input" not in serialized
     assert "/submission" not in serialized
-    assert "/evidence" not in serialized
+    assert "/judge-input" not in serialized
 
 
 def test_run_model_cleans_relay_when_secret_setup_fails(tmp_path: Path) -> None:
@@ -53,7 +57,7 @@ def test_run_model_cleans_relay_when_secret_setup_fails(tmp_path: Path) -> None:
     runner.settings = SimpleNamespace(
         state_root=tmp_path / "state",
         project_root=project_root,
-        agent_image="test-agent",
+        test_agent_image="test-agent",
     )
     credentials = tmp_path / "credentials.json"
     credentials.write_text("{}", encoding="utf-8")

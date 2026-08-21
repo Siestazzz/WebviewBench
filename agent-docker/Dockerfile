@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim
+FROM node:22-bookworm-slim AS runtime-base
 
 ARG JADX_VERSION=1.5.1
 
@@ -26,18 +26,26 @@ RUN curl --fail --location --retry 3 \
 
 # Keep both agent CLIs in the image so benchmarks can choose the provider at run
 # time. Versions are pinned by the built image digest in a real benchmark run.
-RUN npm install --global @openai/codex @qodercn-ai/qoderclicn
+RUN npm install --global @anthropic-ai/claude-code @openai/codex @qodercn-ai/qoderclicn
 
 RUN useradd --create-home --uid 10001 --shell /bin/bash agent \
-    && mkdir -p /workspace /logs /state \
-    && chown -R agent:agent /workspace /logs /state
+    && mkdir -p /workspace/submission /evidence /logs /state/home \
+    && chown -R agent:agent /workspace /evidence /logs /state
 
 COPY --chmod=755 entrypoint.sh /usr/local/bin/agent-entrypoint
+COPY --chmod=755 judge-entrypoint.sh /usr/local/bin/judge-entrypoint
 COPY --chmod=755 self-test.sh /usr/local/bin/agent-self-test
 
 USER agent
 WORKDIR /workspace
 ENV HOME=/state/home \
+    DISABLE_AUTOUPDATER=1 \
     PATH=/opt/jadx/bin:${PATH}
 
+FROM runtime-base AS test-agent
+LABEL org.webviewbench.image-role="test-agent"
 ENTRYPOINT ["/usr/local/bin/agent-entrypoint"]
+
+FROM runtime-base AS judge
+LABEL org.webviewbench.image-role="judge"
+ENTRYPOINT ["/usr/local/bin/judge-entrypoint"]

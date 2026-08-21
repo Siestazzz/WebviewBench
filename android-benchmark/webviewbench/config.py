@@ -30,8 +30,8 @@ class Settings:
     emulator_port_base: int = 5580
     adb_server_port_base: int = 15037
     boot_timeout_seconds: int = 300
-    agent_image: str = "webview-qoder-agent:dev"
-    service_image: str = "webview-qoder-agent:dev"
+    test_agent_image: str = "webviewbench-test-agent:dev"
+    judge_image: str = "webviewbench-judge:dev"
     service_proxy_port_base: int = 19000
     base_avd_name: str = "webviewbench_api31_base"
     predecompiled_root: Path = Path(
@@ -75,8 +75,11 @@ class Settings:
             emulator_port_base=int(get("WEBVIEWBENCH_EMULATOR_PORT_BASE", "5580")),
             adb_server_port_base=int(get("WEBVIEWBENCH_ADB_SERVER_PORT_BASE", "15037")),
             boot_timeout_seconds=int(get("WEBVIEWBENCH_BOOT_TIMEOUT_SECONDS", "300")),
-            agent_image=get("WEBVIEWBENCH_AGENT_IMAGE", "webview-qoder-agent:dev"),
-            service_image=get("WEBVIEWBENCH_SERVICE_IMAGE", get("WEBVIEWBENCH_AGENT_IMAGE", "webview-qoder-agent:dev")),
+            test_agent_image=get(
+                "WEBVIEWBENCH_TEST_AGENT_IMAGE",
+                get("WEBVIEWBENCH_AGENT_IMAGE", "webviewbench-test-agent:dev"),
+            ),
+            judge_image=get("WEBVIEWBENCH_JUDGE_IMAGE", "webviewbench-judge:dev"),
             service_proxy_port_base=int(get("WEBVIEWBENCH_SERVICE_PROXY_PORT_BASE", "19000")),
             predecompiled_root=Path(
                 get(

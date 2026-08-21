@@ -11,23 +11,26 @@ def test_agent_timeout_is_capped_at_60_minutes() -> None:
 
 def test_build_jobs_crosses_every_task_with_every_provider_once() -> None:
     jobs = build_jobs(
-        ["task-a", "task-b"], ["codex", "qodercn"], "codex-model", "qoder-model"
+        ["task-a", "task-b"], ["codex", "qodercn", "claude"],
+        "codex-model", "qoder-model", "qwen3.7plus"
     )
     assert jobs == [
         AgentJob("task-a", "codex", "codex-model"),
         AgentJob("task-a", "qodercn", "qoder-model"),
+        AgentJob("task-a", "claude", "qwen3.7plus"),
         AgentJob("task-b", "codex", "codex-model"),
         AgentJob("task-b", "qodercn", "qoder-model"),
+        AgentJob("task-b", "claude", "qwen3.7plus"),
     ]
 
 
 def test_build_jobs_rejects_invalid_or_duplicate_values() -> None:
     with pytest.raises(ValueError, match="at least one task"):
-        build_jobs([], ["codex"], "c", "q")
+        build_jobs([], ["codex"], "c", "q", "a")
     with pytest.raises(ValueError, match="unsupported"):
-        build_jobs(["task"], ["unknown"], "c", "q")
+        build_jobs(["task"], ["unknown"], "c", "q", "a")
     with pytest.raises(ValueError, match="duplicate"):
-        build_jobs(["task", "task"], ["qodercn"], "c", "q")
+        build_jobs(["task", "task"], ["qodercn"], "c", "q", "a")
 
 
 def result(code: int) -> RunResult:

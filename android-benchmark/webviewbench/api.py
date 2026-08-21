@@ -70,15 +70,6 @@ def register_practice_service(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@app.post("/v1/dryrun")
-def dry_run(run: dict = Depends(current_run)) -> dict:
-    try:
-        task = orchestrator.load_task(str(run["task_id"]))
-        return orchestrator.dry_run(str(run["id"]), task)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
 @app.post("/v1/device/final")
 def enter_final(run: dict = Depends(current_run)) -> dict:
     try:
@@ -86,19 +77,15 @@ def enter_final(run: dict = Depends(current_run)) -> dict:
             return orchestrator.public_status(str(run["id"]))
         task = orchestrator.load_task(str(run["task_id"]))
         device = orchestrator.enter_final(str(run["id"]), task)
-        return {"ready": device.ready, "generation": device.generation, "phase": "FINAL"}
+        return {
+            "accepted": True,
+            "submission_frozen": True,
+            "generation": device.generation,
+            "phase": "FINAL",
+        }
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-
-@app.post("/v1/submit")
-def submit(run: dict = Depends(current_run)) -> dict:
-    try:
-        if RunPhase(run["phase"]) is RunPhase.SUBMITTED:
-            return {"phase": "SUBMITTED", "accepted": True}
-        return orchestrator.request_submit(str(run["id"]), reason="agent-submit")
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def main() -> None:

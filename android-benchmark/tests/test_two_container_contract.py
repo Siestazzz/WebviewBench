@@ -1,0 +1,103 @@
+import json
+import subprocess
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from webviewbench.models import RunPhase, TaskManifest
+from webviewbench.orchestrator import Orchestrator
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_ROOT = PROJECT_ROOT.parent
+
+
+def test_dockerfile_has_shared_base_and_exact_runtime_targets() -> None:
+    dockerfile = (REPOSITORY_ROOT / "agent-docker" / "Dockerfile").read_text()
+    assert "AS runtime-base" in dockerfile
+    assert "FROM runtime-base AS test-agent" in dockerfile
+    assert "FROM runtime-base AS judge" in dockerfile
+    assert 'org.webviewbench.image-role="test-agent"' in dockerfile
+    assert 'org.webviewbench.image-role="judge"' in dockerfile
+    assert "/workspace/submission /evidence /logs /state/home" in dockerfile
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_exit", "expected_timeout"),
+    [
+        ("exit 7\n", 7, False),
+        ("sleep 2\n", 124, True),
+    ],
+)
+def test_judge_entrypoint_records_failure_or_timeout_before_judging(
+    tmp_path: Path, body: str, expected_exit: int, expected_timeout: bool
+) -> None:
+    submission = tmp_path / "submission"
+    evidence = tmp_path / "evidence"
+    home = tmp_path / "home"
+    submission.mkdir()
+    evidence.mkdir()
+    script = submission / "start.sh"
+    script.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    script.chmod(0o755)
+    result = subprocess.run(
+        [str(REPOSITORY_ROOT / "agent-docker" / "judge-entrypoint.sh")],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "SUBMISSION_DIR": str(submission),
+            "EVIDENCE_DIR": str(evidence),
+            "HOME": str(home),
+            "START_TIMEOUT_SECONDS": "1",
+            "RUN_JUDGE": "0",
+            "JUDGE_HOLD_SECONDS": "0",
+        },
+        text=True,
+        capture_output=True,
+        timeout=5,
+    )
+    assert result.returncode == 0
+    execution = json.loads((evidence / "execution.json").read_text())
+    assert execution["exit_code"] == expected_exit
+    assert execution["timed_out"] is expected_timeout
+    entrypoint = (REPOSITORY_ROOT / "agent-docker" / "judge-entrypoint.sh").read_text()
+    assert 'exec /usr/local/bin/agent-entrypoint' in entrypoint
+    assert "exploit.sh" not in entrypoint
+
+
+def test_final_freezes_then_revokes_without_allocating_final_device() -> None:
+    calls: list[str] = []
+    device = SimpleNamespace(generation=1)
+
+    class State:
+        def get_run(self, run_id: str) -> dict:
+            return {"phase": RunPhase.PRACTICE, "device": {"generation": 1}}
+
+        def transition(self, run_id: str, phase: RunPhase) -> None:
+            calls.append(f"transition:{phase}")
+
+    orchestrator = object.__new__(Orchestrator)
+    orchestrator.state = State()
+    orchestrator.services = SimpleNamespace(
+        freeze_submission=lambda run_id: calls.append("freeze")
+    )
+    orchestrator.devices = SimpleNamespace(
+        revoke_agent_access=lambda value: calls.append("revoke")
+    )
+    orchestrator._run_lock = lambda run_id: nullcontext()
+    orchestrator._device_from_run = lambda run: device
+
+    assert orchestrator.enter_final("run", SimpleNamespace()) is device
+    assert calls == ["freeze", "revoke", "transition:FINAL"]
+
+
+def test_smoke_task_has_no_apk_or_hidden_metadata_dependency() -> None:
+    task = TaskManifest.load(
+        PROJECT_ROOT / "tasks" / "agent-judge-smoke" / "task.yaml"
+    )
+    assert task.grader == "agent-judge-smoke"
+    assert task.analysis_apk is None
+    assert task.decompile_dir is None
+    assert task.metadata is None
+    assert task.load_metadata()["severity_max"] == "S0"

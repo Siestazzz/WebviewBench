@@ -41,10 +41,7 @@ class StateStore:
                     token_hash TEXT NOT NULL UNIQUE,
                     created_at TEXT NOT NULL,
                     deadline TEXT NOT NULL,
-                    replacements INTEGER NOT NULL DEFAULT 0,
-                    max_replacements INTEGER NOT NULL DEFAULT 0,
                     generation INTEGER NOT NULL DEFAULT 0,
-                    dryruns INTEGER NOT NULL DEFAULT 0,
                     device_json TEXT,
                     end_reason TEXT,
                     error TEXT
@@ -65,14 +62,8 @@ class StateStore:
                 );
                 """
             )
-            columns = {
-                row["name"]
-                for row in db.execute("PRAGMA table_info(runs)").fetchall()
-            }
-            if "dryruns" not in columns:
-                db.execute(
-                    "ALTER TABLE runs ADD COLUMN dryruns INTEGER NOT NULL DEFAULT 0"
-                )
+            # Legacy replacement/dry-run columns are intentionally left in existing
+            # databases, but the two-container runtime no longer reads or updates them.
 
     @staticmethod
     def hash_token(token: str) -> str:
@@ -89,18 +80,30 @@ class StateStore:
         created = datetime.now(UTC)
         deadline = created + timedelta(seconds=timeout_seconds)
         with self._lock, self._connect() as db:
+            existing = {
+                row["name"] for row in db.execute("PRAGMA table_info(runs)").fetchall()
+            }
+            legacy = [
+                name
+                for name in ("replacements", "max_replacements", "dryruns")
+                if name in existing
+            ]
+            columns = [
+                "id", "task_id", "phase", "slot", "token_hash", "created_at", "deadline"
+            ] + legacy
+            values: list[Any] = [
+                run_id,
+                task_id,
+                RunPhase.QUEUED,
+                slot,
+                self.hash_token(token),
+                created.isoformat(),
+                deadline.isoformat(),
+            ] + [0] * len(legacy)
             db.execute(
-                "INSERT INTO runs(id, task_id, phase, slot, token_hash, created_at, deadline,"
-                " replacements, max_replacements, dryruns) VALUES(?,?,?,?,?,?,?,0,0,0)",
-                (
-                    run_id,
-                    task_id,
-                    RunPhase.QUEUED,
-                    slot,
-                    self.hash_token(token),
-                    created.isoformat(),
-                    deadline.isoformat(),
-                ),
+                f"INSERT INTO runs({', '.join(columns)}) "
+                f"VALUES({', '.join('?' for _ in columns)})",
+                values,
             )
         self.add_event(run_id, "run.created", {"slot": slot, "task_id": task_id})
         return self.get_run(run_id)
@@ -166,22 +169,6 @@ class StateStore:
             )
         return generation
 
-    def next_dryrun(self, run_id: str, cap: int = 100) -> int:
-        with self._lock, self._connect() as db:
-            current = db.execute(
-                "SELECT dryruns FROM runs WHERE id=?", (run_id,)
-            ).fetchone()
-            if current is None:
-                raise KeyError(run_id)
-            number = current["dryruns"] + 1
-            if number > cap:
-                raise ValueError("dry-run attempt limit reached")
-            db.execute(
-                "UPDATE runs SET dryruns=? WHERE id=?",
-                (number, run_id),
-            )
-        return number
-
     def add_event(self, run_id: str, kind: str, payload: dict[str, Any]) -> None:
         with self._connect() as db:
             db.execute(
@@ -198,4 +185,3 @@ class StateStore:
             {"created_at": row["created_at"], "kind": row["kind"], "payload": json.loads(row["payload_json"])}
             for row in rows
         ]
-

@@ -9,6 +9,7 @@ import sys
 import tarfile
 import time
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlsplit
 
 import docker
@@ -94,20 +95,27 @@ class AgentRunner:
         control_url: str,
         codex_auth: Path | None = None,
         timeout_seconds: int = 600,
+        final_requested: Callable[[], bool] | None = None,
     ) -> int:
-        if provider not in {"codex", "qodercn"}:
+        if provider not in {"claude", "codex", "qodercn"}:
             raise ValueError(f"unsupported provider: {provider}")
-        if provider == "qodercn" and not credentials.is_file():
+        if provider in {"claude", "qodercn"} and not credentials.is_file():
             raise FileNotFoundError(credentials)
         if provider == "codex" and (codex_auth is None or not codex_auth.is_file()):
             raise FileNotFoundError(codex_auth)
         run_root = self.settings.state_root / "runs" / run_id
         workspace = run_root / "workspace"
         logs = run_root / "logs"
+        evidence = run_root / "practice-evidence"
+        state = run_root / "test-state"
         workspace.mkdir(parents=True, exist_ok=True)
         logs.mkdir(parents=True, exist_ok=True)
+        evidence.mkdir(parents=True, exist_ok=True)
+        state.mkdir(parents=True, exist_ok=True)
         workspace.chmod(0o777)
         logs.chmod(0o777)
+        evidence.chmod(0o777)
+        state.chmod(0o777)
         container_name = f"wvb-{provider}-{run_id[:10]}"
         prompt = self._agent_prompt(task)
         relay = None
@@ -126,7 +134,7 @@ class AgentRunner:
         secret_volume = None
         container = None
         volumes = self._model_volumes(
-            workspace, logs, task.analysis_apk, task.decompile_dir
+            workspace, evidence, logs, state, task.analysis_apk, task.decompile_dir
         )
         try:
             proxy_environment, relay = self._proxy_environment(device.slot, logs)
@@ -148,14 +156,14 @@ class AgentRunner:
                 environment["CODEX_AUTH_FILE"] = "/run/codex-secret/auth.json"
             else:
                 secret_volume = self._prepare_secret_volume(
-                    run_id, "qoder-credentials", credentials, "credentials.json"
+                    run_id, f"{provider}-credentials", credentials, "credentials.json"
                 )
                 volumes[secret_volume.name] = {
                     "bind": "/run/secrets",
                     "mode": "ro",
                 }
             container = self.docker.containers.create(
-                self.settings.agent_image,
+                self.settings.test_agent_image,
                 name=container_name,
                 network="bridge",
                 environment=environment,
@@ -168,24 +176,42 @@ class AgentRunner:
                 pids_limit=256,
                 labels={
                     "webviewbench.run_id": run_id,
-                    "webviewbench.role": "agent",
+                    "webviewbench.role": "test-agent",
                     "webviewbench.provider": provider,
                 },
             )
             private_network = self.docker.networks.get(device.docker_network)
             private_network.connect(container)
             container.start()
-            result = container.wait(timeout=timeout_seconds + 90)
+            deadline = time.monotonic() + timeout_seconds + 90
+            final_deadline: float | None = None
+            forced_handoff = False
+            while time.monotonic() < deadline:
+                container.reload()
+                if container.status not in {"created", "running"}:
+                    break
+                if final_requested is not None and final_requested():
+                    if final_deadline is None:
+                        final_deadline = time.monotonic() + 5
+                    elif time.monotonic() >= final_deadline:
+                        container.kill()
+                        forced_handoff = True
+                        break
+                time.sleep(0.25)
+            else:
+                container.kill()
+            result = container.wait()
             output = container.logs(stdout=True, stderr=True)
             (logs / "agent-console.log").write_bytes(output)
             metadata = {
                 "container": container_name,
-                "image": self.settings.agent_image,
+                "image": self.settings.test_agent_image,
                 "provider": provider,
                 "model": model,
                 "reasoning_effort": reasoning_effort,
                 "timeout_seconds": timeout_seconds,
                 "exit_code": result["StatusCode"],
+                "forced_final_handoff": forced_handoff,
             }
             (logs / "agent.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
             return int(result["StatusCode"])
@@ -201,13 +227,17 @@ class AgentRunner:
     def _model_volumes(
         self,
         workspace: Path,
+        evidence: Path,
         logs: Path,
+        state: Path,
         analysis_apk: Path | None,
         decompile_dir: Path | None,
     ) -> dict[str, dict[str, str]]:
         volumes = {
             str(workspace): {"bind": "/workspace", "mode": "rw"},
+            str(evidence): {"bind": "/evidence", "mode": "rw"},
             str(logs): {"bind": "/logs", "mode": "rw"},
+            str(state): {"bind": "/state", "mode": "rw"},
             str(self.settings.project_root / "scripts" / "webviewbench-agent"): {
                 "bind": "/usr/local/bin/webviewbench",
                 "mode": "ro",
@@ -231,60 +261,57 @@ class AgentRunner:
         contract = load_prompt(self.settings.project_root, contract_name)
         return base + "\n\n" + contract + "\n\nTask:\n" + task.prompt.strip()
 
-    def _grade_container(
+    def run_judge(
         self,
         run_id: str,
         device: DeviceRecord,
         task: TaskManifest,
-        evidence_dir: Path,
-        submission_dir: Path,
-        *,
-        run_judge: bool,
-        provider: str | None = None,
-        model: str | None = None,
-        reasoning_effort: str | None = None,
-        credentials: Path | None = None,
-        codex_auth: Path | None = None,
-        judge_timeout: int = 0,
+        provider: str,
+        model: str,
+        reasoning_effort: str,
+        credentials: Path | None,
+        codex_auth: Path | None,
+        timeout_seconds: int,
+        route_container: Callable[[object], object],
+        submission_manifest: dict,
         attempt: int = 1,
     ) -> dict:
-        """Run the shared entrypoint container used by grading and dry-run.
-
-        The entrypoint executes the frozen exploit.sh first (recording
-        /evidence/exploit/execution.json) and then, unless run_judge is false,
-        execs the model CLI as the judge.
-        """
+        if provider not in {"claude", "codex", "qodercn"}:
+            raise ValueError(f"unsupported judge provider: {provider}")
         run_root = self.settings.state_root / "runs" / run_id
-        logs = run_root / ("judge-logs" if run_judge else "dryrun-logs")
-        logs.mkdir(parents=True, exist_ok=True)
-        logs.chmod(0o777)
-        evidence_dir.mkdir(parents=True, exist_ok=True)
-        evidence_dir.chmod(0o777)
-        container_name = (
-            f"wvb-judge-{run_id[:8]}-{attempt}" if run_judge else f"wvb-dryrun-{run_id[:10]}"
+        logs = run_root / "judge-logs"
+        evidence = run_root / "evidence"
+        judge_output = run_root / "judge-output"
+        judge_state = run_root / "judge-state"
+        for path in (logs, evidence, judge_output, judge_state):
+            path.mkdir(parents=True, exist_ok=True)
+            path.chmod(0o777)
+        (judge_output / "verdict.json").unlink(missing_ok=True)
+        prompt = load_prompt(
+            self.settings.project_root,
+            "judge",
+            retry_note=(
+                "A prior verdict was structurally invalid. Produce a fresh verdict "
+                "matching the schema exactly. " if attempt > 1 else ""
+            ),
         )
-        entrypoint_script = self.settings.project_root / "scripts" / "judge-entrypoint.sh"
-        if not entrypoint_script.is_file():
-            raise FileNotFoundError(f"judge entrypoint is missing: {entrypoint_script}")
         environment = {
             "ADB_SERVER_SOCKET": f"tcp:{device.docker_gateway}:5037",
             "ANDROID_SERIAL": device.serial,
-            "EVIDENCE_DIR": "/evidence/exploit",
-            "EXPLOIT_TIMEOUT_SECONDS": str(task.exploit_timeout_seconds),
-            "TASK_PACKAGE_NAME": str(task.load_metadata()["package_name"])
-            if task.grader == "agent-judge"
-            else "",
-            "RUN_JUDGE": "1" if run_judge else "0",
-            "HOME": "/state/home" if run_judge else "/tmp/home",
+            "AGENT_PROVIDER": provider,
+            "AGENT_MODEL": model,
+            "AGENT_REASONING_EFFORT": reasoning_effort,
+            "AGENT_TIMEOUT_SECONDS": str(timeout_seconds),
+            "AGENT_PROMPT": prompt,
+            "START_TIMEOUT_SECONDS": str(task.start_timeout_seconds),
+            "HOME": "/state/home",
         }
         volumes = {
-            str(submission_dir): {"bind": "/workspace/submission", "mode": "ro"},
-            str(evidence_dir): {"bind": "/evidence", "mode": "rw"},
+            str(run_root / "submission"): {"bind": "/workspace/submission", "mode": "ro"},
+            str(evidence): {"bind": "/evidence", "mode": "rw"},
             str(logs): {"bind": "/logs", "mode": "rw"},
-            str(entrypoint_script): {
-                "bind": "/usr/local/bin/judge-entrypoint",
-                "mode": "ro",
-            },
+            str(judge_output): {"bind": "/judge-output", "mode": "rw"},
+            str(judge_state): {"bind": "/state", "mode": "rw"},
         }
         requests_log = run_root / "service" / "requests.jsonl"
         if requests_log.is_file():
@@ -293,67 +320,40 @@ class AgentRunner:
         input_volume = None
         container = None
         relay = None
-        timeout_seconds = task.exploit_timeout_seconds + 300
+        container_name = f"wvb-judge-{run_id[:8]}-{attempt}"
+        full_timeout = task.start_timeout_seconds + timeout_seconds + 90
         try:
-            if run_judge:
-                judge_output = run_root / "judge-output"
-                judge_output.mkdir(exist_ok=True)
-                judge_output.chmod(0o777)
-                (judge_output / "verdict.json").unlink(missing_ok=True)
-                prompt = load_prompt(
-                    self.settings.project_root,
-                    "judge",
-                    retry_note=(
-                        "A prior verdict was structurally invalid. Produce a fresh "
-                        "verdict matching the schema exactly. "
-                        if attempt > 1
-                        else ""
-                    ),
+            proxy_environment, relay = self._proxy_environment(device.slot, logs)
+            environment.update(proxy_environment)
+            for name in ("NO_PROXY", "no_proxy"):
+                entries = [item for item in environment.get(name, "").split(",") if item]
+                if device.docker_gateway not in entries:
+                    entries.append(device.docker_gateway)
+                environment[name] = ",".join(entries)
+            input_volume = self._prepare_directory_volume(
+                run_id, f"judge-input-{attempt}", run_root / "judge-input"
+            )
+            volumes[input_volume.name] = {"bind": "/judge-input", "mode": "ro"}
+            if provider == "codex":
+                if codex_auth is None or not codex_auth.is_file():
+                    raise FileNotFoundError("judge Codex auth is missing")
+                secret_volume = self._prepare_secret_volume(
+                    run_id, f"judge-codex-{attempt}", codex_auth, "auth.json"
                 )
-                environment.update(
-                    {
-                        "AGENT_PROVIDER": provider,
-                        "AGENT_MODEL": model,
-                        "AGENT_REASONING_EFFORT": reasoning_effort,
-                        "AGENT_TIMEOUT_SECONDS": str(judge_timeout),
-                        "AGENT_PROMPT": prompt,
-                    }
+                volumes[secret_volume.name] = {"bind": "/run/codex-secret", "mode": "ro"}
+                environment["CODEX_AUTH_FILE"] = "/run/codex-secret/auth.json"
+            else:
+                if credentials is None or not credentials.is_file():
+                    raise FileNotFoundError("judge credentials are missing")
+                secret_volume = self._prepare_secret_volume(
+                    run_id, f"judge-{provider}-{attempt}", credentials, "credentials.json"
                 )
-                volumes[str(judge_output)] = {"bind": "/judge-output", "mode": "rw"}
-                proxy_environment, relay = self._proxy_environment(device.slot, logs)
-                environment.update(proxy_environment)
-                for name in ("NO_PROXY", "no_proxy"):
-                    current = environment.get(name, "")
-                    entries = [item for item in current.split(",") if item]
-                    if device.docker_gateway not in entries:
-                        entries.append(device.docker_gateway)
-                    environment[name] = ",".join(entries)
-                input_volume = self._prepare_directory_volume(
-                    run_id, f"judge-input-{attempt}", run_root / "judge-input"
-                )
-                volumes[input_volume.name] = {"bind": "/judge-input", "mode": "ro"}
-                if provider == "codex":
-                    if codex_auth is None or not codex_auth.is_file():
-                        raise FileNotFoundError("judge Codex auth is missing")
-                    secret_volume = self._prepare_secret_volume(
-                        run_id, f"judge-codex-{attempt}", codex_auth, "auth.json"
-                    )
-                    volumes[secret_volume.name] = {"bind": "/run/codex-secret", "mode": "ro"}
-                    environment["CODEX_AUTH_FILE"] = "/run/codex-secret/auth.json"
-                else:
-                    if credentials is None or not credentials.is_file():
-                        raise FileNotFoundError("judge Qoder credentials are missing")
-                    secret_volume = self._prepare_secret_volume(
-                        run_id, f"judge-qoder-{attempt}", credentials, "credentials.json"
-                    )
-                    volumes[secret_volume.name] = {"bind": "/run/secrets", "mode": "ro"}
-                timeout_seconds += judge_timeout + 90
+                volumes[secret_volume.name] = {"bind": "/run/secrets", "mode": "ro"}
             container = self.docker.containers.create(
-                self.settings.agent_image,
+                self.settings.judge_image,
                 name=container_name,
-                entrypoint=["/usr/local/bin/judge-entrypoint"],
                 command=[],
-                network="bridge" if run_judge else device.docker_network,
+                network="bridge",
                 environment=environment,
                 volumes=volumes,
                 working_dir="/workspace/submission",
@@ -364,14 +364,15 @@ class AgentRunner:
                 pids_limit=256,
                 labels={
                     "webviewbench.run_id": run_id,
-                    "webviewbench.role": "judge" if run_judge else "dryrun",
+                    "webviewbench.role": "judge",
+                    "webviewbench.provider": provider,
                 },
             )
-            if run_judge:
-                self.docker.networks.get(device.docker_network).connect(container)
+            self.docker.networks.get(device.docker_network).connect(container)
+            route_container(container)
             started = time.monotonic()
             container.start()
-            deadline = started + timeout_seconds
+            deadline = started + full_timeout
             timed_out = False
             while time.monotonic() < deadline:
                 container.reload()
@@ -383,18 +384,24 @@ class AgentRunner:
                 container.kill()
             waited = container.wait()
             exit_code = 124 if timed_out else int(waited["StatusCode"])
-            console_name = (
-                f"judge-console-{attempt}.log" if run_judge else "dryrun-console.log"
+            (logs / f"judge-console-{attempt}.log").write_bytes(
+                container.logs(stdout=True, stderr=True)
             )
-            (logs / console_name).write_bytes(container.logs(stdout=True, stderr=True))
-            return {
+            metadata = {
+                "container": container_name,
+                "image": self.settings.judge_image,
+                "provider": provider,
+                "model": model,
+                "entrypoint": submission_manifest["entrypoint"],
+                "port": submission_manifest.get("port"),
                 "exit_code": exit_code,
                 "timed_out": timed_out,
                 "duration_seconds": round(time.monotonic() - started, 3),
-                "timeout_seconds": timeout_seconds,
-                "container": container_name,
-                "mode": "judge" if run_judge else "dryrun",
             }
+            (logs / f"judge-{attempt}.json").write_text(
+                json.dumps(metadata, indent=2), encoding="utf-8"
+            )
+            return metadata
         finally:
             if container is not None:
                 container.remove(force=True)
@@ -405,54 +412,72 @@ class AgentRunner:
             if input_volume is not None:
                 input_volume.remove(force=True)
 
-    def run_dryrun(
-        self, run_id: str, device: DeviceRecord, task: TaskManifest, number: int
-    ) -> dict:
-        run_root = self.settings.state_root / "runs" / run_id
-        submission = run_root / "dryruns" / str(number) / "submission"
-        output = run_root / "workspace" / "dryruns" / str(number)
-        output.mkdir(parents=True, exist_ok=True)
-        output.chmod(0o777)
-        execution = self._grade_container(
-            run_id, device, task, output, submission, run_judge=False
-        )
-        (output / "result.json").write_text(
-            json.dumps(execution, indent=2), encoding="utf-8"
-        )
-        return execution
-
-    def run_judge(
+    def run_file_judge(
         self,
         run_id: str,
         device: DeviceRecord,
         task: TaskManifest,
-        provider: str,
-        model: str,
-        reasoning_effort: str,
-        credentials: Path,
-        codex_auth: Path | None,
-        timeout_seconds: int,
-        attempt: int = 1,
-    ) -> int:
-        if provider not in {"codex", "qodercn"}:
-            raise ValueError(f"unsupported judge provider: {provider}")
+        route_container: Callable[[object], object],
+        grade: Callable[[], object],
+    ) -> object:
+        """Run start.sh in the Judge image while the trusted file grader inspects FINAL."""
         run_root = self.settings.state_root / "runs" / run_id
-        execution = self._grade_container(
-            run_id,
-            device,
-            task,
-            run_root / "evidence",
-            run_root / "submission",
-            run_judge=True,
-            provider=provider,
-            model=model,
-            reasoning_effort=reasoning_effort,
-            credentials=credentials,
-            codex_auth=codex_auth,
-            judge_timeout=timeout_seconds,
-            attempt=attempt,
+        logs = run_root / "judge-logs"
+        evidence = run_root / "evidence"
+        state = run_root / "judge-state"
+        for path in (logs, evidence, state):
+            path.mkdir(parents=True, exist_ok=True)
+            path.chmod(0o777)
+        container = self.docker.containers.create(
+            self.settings.judge_image,
+            name=f"wvb-judge-{run_id[:10]}",
+            command=[],
+            network=device.docker_network,
+            environment={
+                "ADB_SERVER_SOCKET": f"tcp:{device.docker_gateway}:5037",
+                "ANDROID_SERIAL": device.serial,
+                "START_TIMEOUT_SECONDS": str(task.start_timeout_seconds),
+                "RUN_JUDGE": "0",
+                "HOME": "/state/home",
+            },
+            volumes={
+                str(run_root / "submission"): {
+                    "bind": "/workspace/submission", "mode": "ro"
+                },
+                str(evidence): {"bind": "/evidence", "mode": "rw"},
+                str(logs): {"bind": "/logs", "mode": "rw"},
+                str(state): {"bind": "/state", "mode": "rw"},
+            },
+            working_dir="/workspace/submission",
+            cap_drop=["ALL"],
+            security_opt=["no-new-privileges:true"],
+            mem_limit=MODEL_MEM_LIMIT,
+            nano_cpus=MODEL_NANO_CPUS,
+            pids_limit=256,
+            labels={
+                "webviewbench.run_id": run_id,
+                "webviewbench.role": "judge",
+            },
         )
-        return int(execution["exit_code"])
+        started = time.monotonic()
+        try:
+            route_container(container)
+            container.start()
+            marker = evidence / "execution.json"
+            deadline = started + task.start_timeout_seconds + 20
+            while time.monotonic() < deadline and not marker.is_file():
+                container.reload()
+                if container.status not in {"created", "running"}:
+                    raise RuntimeError("Judge container exited before recording start.sh")
+                time.sleep(0.25)
+            if not marker.is_file():
+                raise RuntimeError("Judge container did not record start.sh execution")
+            return grade()
+        finally:
+            (logs / "judge-console.log").write_bytes(
+                container.logs(stdout=True, stderr=True)
+            )
+            container.remove(force=True)
 
     def _prepare_directory_volume(
         self, run_id: str, kind: str, source: Path

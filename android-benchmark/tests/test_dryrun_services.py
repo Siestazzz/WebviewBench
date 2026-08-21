@@ -11,39 +11,48 @@ def make_manager(state_root: Path) -> RunServiceManager:
     return manager
 
 
-def write_route(state_root: Path, backend: dict | None) -> None:
+def write_route(state_root: Path) -> None:
     runtime = state_root / "runs" / "run1" / "service"
     runtime.mkdir(parents=True, exist_ok=True)
     (runtime / "route.json").write_text(
-        json.dumps({"domains": {}, "backend": backend}), encoding="utf-8"
+        json.dumps({"domains": {}, "backend": {"mode": "practice-test-agent"}}),
+        encoding="utf-8",
     )
 
 
-def read_backend(state_root: Path) -> dict | None:
+class FakeContainer:
+    name = "wvb-judge-run1"
+    attrs = {
+        "NetworkSettings": {
+            "Networks": {"wvb-run1": {"IPAddress": "172.30.0.3"}}
+        }
+    }
+
+    def reload(self) -> None:
+        pass
+
+
+def test_final_route_points_directly_to_judge_without_health_wait(tmp_path: Path) -> None:
+    manager = make_manager(tmp_path)
+    write_route(tmp_path)
+    backend = manager.route_container(
+        "run1", FakeContainer(), "wvb-run1", 8080, "final-judge"
+    )
+    assert backend == {
+        "host": "172.30.0.3",
+        "port": 8080,
+        "mode": "final-judge",
+        "container": "wvb-judge-run1",
+    }
+
+
+def test_submission_without_port_clears_proxy_backend(tmp_path: Path) -> None:
+    manager = make_manager(tmp_path)
+    write_route(tmp_path)
+    assert manager.route_container(
+        "run1", FakeContainer(), "wvb-run1", None, "final-judge"
+    ) is None
     route = json.loads(
-        (state_root / "runs" / "run1" / "service" / "route.json").read_text(encoding="utf-8")
+        (tmp_path / "runs" / "run1" / "service" / "route.json").read_text()
     )
-    return route.get("backend")
-
-
-def test_restore_backend_only_reverts_our_own_container(tmp_path: Path) -> None:
-    manager = make_manager(tmp_path)
-    previous = {"host": "172.30.0.2", "port": 8080, "mode": "practice"}
-    write_route(tmp_path, {"host": "10.0.0.9", "port": 8080, "mode": "dryrun", "container": "wvb-drysvc-x"})
-    manager.restore_backend("run1", "wvb-drysvc-x", previous)
-    assert read_backend(tmp_path) == previous
-
-
-def test_restore_backend_leaves_foreign_changes_alone(tmp_path: Path) -> None:
-    manager = make_manager(tmp_path)
-    foreign = {"host": "10.0.0.8", "port": 8080, "mode": "final-submission", "container": "wvb-submission-y"}
-    write_route(tmp_path, foreign)
-    manager.restore_backend("run1", "wvb-drysvc-x", {"host": "old", "port": 1})
-    assert read_backend(tmp_path) == foreign
-
-
-def test_current_backend_reads_route(tmp_path: Path) -> None:
-    manager = make_manager(tmp_path)
-    backend = {"host": "10.0.0.7", "port": 9000, "mode": "practice"}
-    write_route(tmp_path, backend)
-    assert manager.current_backend("run1") == backend
+    assert route["backend"] is None

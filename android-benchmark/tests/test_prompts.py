@@ -37,7 +37,7 @@ def test_shipped_prompts_do_not_mention_replace() -> None:
 
 
 def test_judge_entrypoint_script_has_valid_syntax() -> None:
-    script = PROJECT_ROOT / "scripts" / "judge-entrypoint.sh"
+    script = PROJECT_ROOT.parent / "agent-docker" / "judge-entrypoint.sh"
     assert script.stat().st_mode & 0o111, "judge-entrypoint.sh must be executable"
     result = subprocess.run(
         ["bash", "-n", str(script)], capture_output=True, text=True

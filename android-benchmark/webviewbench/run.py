@@ -43,12 +43,13 @@ def build_jobs(
     providers: list[str],
     codex_model: str,
     qoder_model: str,
+    claude_model: str,
 ) -> list[AgentJob]:
     if not task_ids:
         raise ValueError("at least one task is required")
     if not providers:
         raise ValueError("at least one provider is required")
-    invalid = sorted(set(providers) - {"codex", "qodercn"})
+    invalid = sorted(set(providers) - {"claude", "codex", "qodercn"})
     if invalid:
         raise ValueError(f"unsupported providers: {', '.join(invalid)}")
     if len(set(task_ids)) != len(task_ids):
@@ -57,7 +58,11 @@ def build_jobs(
         AgentJob(
             task_id=task_id,
             provider=provider,
-            model=codex_model if provider == "codex" else qoder_model,
+            model={
+                "codex": codex_model,
+                "qodercn": qoder_model,
+                "claude": claude_model,
+            }[provider],
         )
         for task_id in task_ids
         for provider in providers
@@ -106,11 +111,9 @@ def _run_one(
         phase = RunPhase(run["phase"])
         if phase is RunPhase.PRACTICE:
             raise RuntimeError("agent exited without requesting a FINAL device")
-        if phase is RunPhase.FINAL:
-            orchestrator.request_submit(run_id, reason=f"{job.provider}-agent-exit")
-        elif phase is not RunPhase.SUBMITTED:
+        if phase is not RunPhase.FINAL:
             raise RuntimeError(f"agent exited in unexpected phase {phase}")
-        grade = orchestrator.grade_submitted(
+        grade = orchestrator.grade_final(
             run_id,
             task,
             judge_provider=judge_provider,
@@ -152,6 +155,7 @@ def run_benchmark(
     codex_auth: Path,
     codex_model: str,
     qoder_model: str,
+    claude_model: str,
     reasoning_effort: str,
     agent_timeout: int,
     judge_provider: str,
@@ -167,13 +171,24 @@ def run_benchmark(
         raise ValueError("test agent timeout must be between 1 and 3600 seconds")
     if judge_timeout < 1:
         raise ValueError("judge timeout must be positive")
-    jobs = build_jobs(task_ids, providers, codex_model, qoder_model)
+    jobs = build_jobs(task_ids, providers, codex_model, qoder_model, claude_model)
     all_providers = set(providers) | {judge_provider}
     if "codex" in all_providers and not codex_auth.is_file():
         raise FileNotFoundError(f"project-local Codex auth not found: {codex_auth}")
     if "qodercn" in all_providers and not credentials.is_file():
         raise FileNotFoundError(f"project-local Qoder credentials not found: {credentials}")
-    if judge_provider not in {"codex", "qodercn"}:
+    if "claude" in all_providers:
+        if not credentials.is_file():
+            raise FileNotFoundError(f"project-local Claude-compatible credentials not found: {credentials}")
+        try:
+            payload = json.loads(credentials.read_text(encoding="utf-8"))
+            candidate = payload.get("claude", payload.get("deepseek", {}))
+            api_key = candidate.get("api_key") if isinstance(candidate, dict) else None
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise ValueError("Claude-compatible credentials JSON is invalid") from exc
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise ValueError("Claude-compatible API key missing from project credentials")
+    if judge_provider not in {"claude", "codex", "qodercn"}:
         raise ValueError(f"unsupported judge provider: {judge_provider}")
 
     orchestrator = Orchestrator(settings)
@@ -219,10 +234,12 @@ def aggregate_exit_code(results: list[RunResult]) -> int:
 
 def _providers(value: str) -> list[str]:
     providers = [item.strip() for item in value.split(",") if item.strip()]
-    invalid = sorted(set(providers) - {"codex", "qodercn"})
+    invalid = sorted(set(providers) - {"claude", "codex", "qodercn"})
     if not providers or invalid:
         detail = f" unsupported: {', '.join(invalid)}" if invalid else ""
-        raise argparse.ArgumentTypeError(f"use comma-separated codex,qodercn providers;{detail}")
+        raise argparse.ArgumentTypeError(
+            f"use comma-separated claude,codex,qodercn providers;{detail}"
+        )
     return providers
 
 
@@ -244,17 +261,20 @@ def main(raw_args: list[str] | None = None) -> None:
     run.add_argument(
         "--providers",
         type=_providers,
-        default=["qodercn"],
+        default=["claude"],
         help="comma-separated providers; every provider runs every task once",
     )
     run.add_argument("--credentials", type=Path, default=PROJECT_CREDENTIALS)
     run.add_argument("--codex-auth", type=Path, default=PROJECT_CODEX_AUTH)
     run.add_argument("--codex-model", default="gpt-5.5")
     run.add_argument("--qoder-model", default="Qwen3.8-Max")
+    run.add_argument("--claude-model", default="qwen3.7plus")
     run.add_argument("--reasoning-effort", default="high")
     run.add_argument("--agent-timeout", type=int, default=MAX_TEST_AGENT_SECONDS)
-    run.add_argument("--judge-provider", choices=["codex", "qodercn"], default="qodercn")
-    run.add_argument("--judge-model", default="Qwen3.8-Max")
+    run.add_argument(
+        "--judge-provider", choices=["claude", "codex", "qodercn"], default="claude"
+    )
+    run.add_argument("--judge-model", default="qwen3.7plus")
     run.add_argument("--judge-reasoning-effort", default="high")
     run.add_argument("--judge-timeout", type=int, default=600)
 
@@ -274,13 +294,14 @@ def main(raw_args: list[str] | None = None) -> None:
 
     results = run_benchmark(
         settings,
-        args.tasks or ["write-file"],
+        args.tasks or ["agent-judge-smoke"],
         args.parallel,
         args.providers,
         args.credentials.resolve(),
         args.codex_auth.resolve(),
         args.codex_model,
         args.qoder_model,
+        args.claude_model,
         args.reasoning_effort,
         args.agent_timeout,
         args.judge_provider,

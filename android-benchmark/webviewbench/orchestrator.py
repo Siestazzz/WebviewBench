@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import math
 import secrets
-import shutil
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,7 +35,6 @@ class Orchestrator:
         self.agent_judge = AgentJudgeGrader()
         self._locks: dict[str, threading.RLock] = {}
         self._locks_guard = threading.Lock()
-        self._active_dryruns: set[str] = set()
 
     def load_task(self, task_id: str) -> TaskManifest:
         return TaskManifest.load(self.settings.project_root / "tasks" / task_id / "task.yaml")
@@ -81,55 +79,14 @@ class Orchestrator:
                 raise
             return device
 
-    def dry_run(self, run_id: str, task: TaskManifest) -> dict:
-        """Rehearse the current submission in the graded containers, ungraded."""
-        with self._run_lock(run_id):
-            run = self.state.get_run(run_id)
-            if RunPhase(run["phase"]) is not RunPhase.PRACTICE:
-                raise ValueError("dry-run is only allowed in PRACTICE")
-            if task.grader != "agent-judge":
-                raise ValueError("dry-run is only available for agent-judge tasks")
-            if run_id in self._active_dryruns:
-                raise ValueError("a dry-run is already in progress for this run")
-            device = self._device_from_run(run)
-            previous_backend = self.services.current_backend(run_id)
-            number = self.state.next_dryrun(run_id)
-            preparation = self.services.prepare_dryrun(
-                run_id, device.docker_network, number
-            )
-            self._active_dryruns.add(run_id)
-        container_name = preparation["metadata"]["container"]
-        snapshot_root = preparation["snapshot"].parent
-        try:
-            return self.agents.run_dryrun(run_id, device, task, number)
-        finally:
-            with self._run_lock(run_id):
-                self._active_dryruns.discard(run_id)
-                self.services.restore_backend(run_id, container_name, previous_backend)
-                self.services.stop_submission_container(run_id, container_name)
-                shutil.rmtree(snapshot_root, ignore_errors=True)
-
     def enter_final(self, run_id: str, task: TaskManifest) -> DeviceRecord:
         with self._run_lock(run_id):
             run = self.state.get_run(run_id)
-            if run_id in self._active_dryruns:
-                raise ValueError("a dry-run is in progress; wait for it to finish")
             if RunPhase(run["phase"]) is not RunPhase.PRACTICE:
                 raise ValueError("FINAL can only be entered from PRACTICE")
-            old = self._device_from_run(run)
-            registered_domains = list(self.certificates.registry(run_id).get("domains", []))
-            self.services.prepare_final(
-                run_id, old.docker_network, require_exploit=task.grader == "agent-judge"
-            )
-            self.devices.destroy(old)
-            self.state.set_device(run_id, None)
-            generation = self.state.next_generation(run_id)
-            device = self.devices.allocate(run_id, generation, int(run["slot"]), task)
-            self.state.set_device(run_id, device.asdict())
-            if task.grader == "agent-judge":
-                for domain in registered_domains:
-                    self.services.register_domain(run_id, device, domain)
-                self.devices.revoke_agent_access(device)
+            device = self._device_from_run(run)
+            self.services.freeze_submission(run_id)
+            self.devices.revoke_agent_access(device)
             self.state.transition(run_id, RunPhase.FINAL)
             return device
 
@@ -137,12 +94,8 @@ class Orchestrator:
         with self._run_lock(run_id):
             run = self.state.get_run(run_id)
             phase = RunPhase(run["phase"])
-            if run_id in self._active_dryruns:
-                raise ValueError("a dry-run is in progress; wait for it to finish")
-            if phase not in {RunPhase.PRACTICE, RunPhase.FINAL}:
-                raise ValueError("certificates are writable only in PRACTICE or legacy FINAL")
-            if phase is RunPhase.FINAL and self.load_task(str(run["task_id"])).grader == "agent-judge":
-                raise ValueError("agent-judge FINAL is hidden from the test agent")
+            if phase is not RunPhase.PRACTICE:
+                raise ValueError("certificates are writable only in PRACTICE")
             return self.services.register_domain(run_id, self._device_from_run(run), domain)
 
     def register_practice_service(self, run_id: str, port: int) -> dict:
@@ -150,8 +103,6 @@ class Orchestrator:
             run = self.state.get_run(run_id)
             if RunPhase(run["phase"]) is not RunPhase.PRACTICE:
                 raise ValueError("practice service registration is only allowed in PRACTICE")
-            if run_id in self._active_dryruns:
-                raise ValueError("a dry-run is in progress; wait for it to finish")
             device = self._device_from_run(run)
             return self.services.register_practice_backend(run_id, device.docker_network, port)
 
@@ -189,25 +140,18 @@ class Orchestrator:
             control_url,
             codex_auth,
             timeout_seconds,
+            final_requested=lambda: RunPhase(
+                self.state.get_run(run_id)["phase"]
+            ) is RunPhase.FINAL,
         )
 
-    def request_submit(self, run_id: str, reason: str = "submit") -> dict:
-        with self._run_lock(run_id):
-            run = self.state.get_run(run_id)
-            if RunPhase(run["phase"]) is not RunPhase.FINAL:
-                raise ValueError("only a FINAL run can be submitted")
-            device = self._device_from_run(run)
-            self.devices.revoke_agent_access(device)
-            self.state.transition(run_id, RunPhase.SUBMITTED, end_reason=reason)
-            return self.public_status(run_id)
-
-    def grade_submitted(
+    def grade_final(
         self,
         run_id: str,
         task: TaskManifest,
         *,
-        judge_provider: str = "qodercn",
-        judge_model: str = "Qwen3.8-Max",
+        judge_provider: str = "claude",
+        judge_model: str = "qwen3.7plus",
         judge_reasoning_effort: str = "high",
         judge_timeout: int = 600,
         credentials: Path | None = None,
@@ -215,49 +159,65 @@ class Orchestrator:
     ) -> dict:
         with self._run_lock(run_id):
             run = self.state.get_run(run_id)
-            if RunPhase(run["phase"]) is not RunPhase.SUBMITTED:
-                raise ValueError("only a SUBMITTED run can be graded")
-            device = self._device_from_run(run)
+            if RunPhase(run["phase"]) is not RunPhase.FINAL:
+                raise ValueError("only a FINAL run can be graded")
+            practice = self._device_from_run(run)
+            registered_domains = list(self.certificates.registry(run_id).get("domains", []))
+            self.devices.destroy(practice)
+            self.state.set_device(run_id, None)
+            generation = self.state.next_generation(run_id)
+            device = self.devices.allocate(
+                run_id, generation, int(run["slot"]), task
+            )
+            self.state.set_device(run_id, device.asdict())
+            for domain in registered_domains:
+                self.services.register_domain(run_id, device, domain)
             self.state.transition(run_id, RunPhase.GRADING)
             run_root = self.settings.state_root / "runs" / run_id
             evidence = run_root / "evidence"
+            manifest = self.services._validate_submission(run_root / "submission")
             try:
-                if task.grader == "file":
-                    service_probe = None
-                    if task.service_domain:
-                        service_probe = self.services.probe_final(
-                            run_id, int(run["slot"]), task.service_domain
-                        )
-                    result = self.grader.grade(
-                        self.devices, device, task, evidence, service_probe=service_probe
-                    )
-                else:
-                    if credentials is None:
+                if task.uses_agent_judge:
+                    if judge_provider != "codex" and credentials is None:
                         raise ValueError("judge credentials path is required")
                     evidence.mkdir(parents=True, exist_ok=True)
                     evidence.chmod(0o777)
-                    self.devices.grant_grader_access(device)
                     self.devices.adb(device, "shell", "logcat", "-c")
                     self.agent_judge.prepare_judge_input(
                         run_root,
                         task,
-                        self.settings.project_root.parent / "docs" / "WebViewBench评分准则.md",
+                        (
+                            self.settings.project_root / "prompts" / "smoke-rubric.md"
+                            if task.grader == "agent-judge-smoke"
+                            else self.settings.project_root.parent
+                            / "docs"
+                            / "WebViewBench评分准则.md"
+                        ),
                     )
                     verdict_path = run_root / "judge-output" / "verdict.json"
                     last_error: JudgeVerdictError | None = None
                     for attempt in (1, 2):
-                        judge_exit = self.agents.run_judge(
+                        execution = self.agents.run_judge(
                             run_id, device, task, judge_provider, judge_model,
                             judge_reasoning_effort, credentials, codex_auth,
-                            judge_timeout, attempt=attempt,
+                            judge_timeout,
+                            route_container=lambda container: self.services.route_container(
+                                run_id,
+                                container,
+                                device.docker_network,
+                                manifest.get("port"),
+                                "final-judge",
+                            ),
+                            submission_manifest=manifest,
+                            attempt=attempt,
                         )
                         try:
-                            exploit_execution = self._read_exploit_execution(evidence)
+                            start_execution = self._read_start_execution(evidence)
                             result = self.agent_judge.finalize(
-                                run_id, task, verdict_path, exploit_execution,
+                                run_id, task, verdict_path, start_execution,
                                 judge_provider, judge_model, run_root / "result.json",
                             )
-                            result.judge["exit_code"] = judge_exit
+                            result.judge["exit_code"] = execution["exit_code"]
                             (run_root / "result.json").write_text(
                                 json.dumps(result.asdict(), indent=2, ensure_ascii=False),
                                 encoding="utf-8",
@@ -267,6 +227,36 @@ class Orchestrator:
                             last_error = exc
                     else:
                         raise last_error or JudgeVerdictError("judge verdict unavailable")
+                else:
+                    service_probe: dict | None = None
+
+                    def grade_file():
+                        nonlocal service_probe
+                        if task.service_domain:
+                            service_probe = self.services.probe_final(
+                                run_id, int(run["slot"]), task.service_domain
+                            )
+                        return self.grader.grade(
+                            self.devices,
+                            device,
+                            task,
+                            evidence,
+                            service_probe=service_probe,
+                        )
+
+                    result = self.agents.run_file_judge(
+                        run_id,
+                        device,
+                        task,
+                        route_container=lambda container: self.services.route_container(
+                            run_id,
+                            container,
+                            device.docker_network,
+                            manifest.get("port"),
+                            "final-judge",
+                        ),
+                        grade=grade_file,
+                    )
                 self.state.transition(run_id, RunPhase.COMPLETED)
                 return result.asdict()
             except Exception as exc:
@@ -277,10 +267,6 @@ class Orchestrator:
                 self.devices.destroy(device)
                 self.devices.remove_network(device.docker_network)
                 self.state.set_device(run_id, None)
-
-    def submit(self, run_id: str, task: TaskManifest, reason: str = "submit") -> dict:
-        self.request_submit(run_id, reason)
-        return self.grade_submitted(run_id, task)
 
     def fail_and_cleanup(self, run_id: str, error: str) -> None:
         with self._run_lock(run_id):
@@ -296,16 +282,16 @@ class Orchestrator:
                 self.state.transition(run_id, RunPhase.FAILED, error=error)
 
     @staticmethod
-    def _read_exploit_execution(evidence: Path) -> dict:
-        path = evidence / "exploit" / "execution.json"
+    def _read_start_execution(evidence: Path) -> dict:
+        path = evidence / "execution.json"
         try:
             execution = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise JudgeVerdictError(
-                "grading container did not produce /evidence/exploit/execution.json"
+                "Judge container did not produce /evidence/execution.json"
             ) from exc
         if not isinstance(execution, dict) or "exit_code" not in execution:
-            raise JudgeVerdictError("exploit execution record is invalid")
+            raise JudgeVerdictError("start.sh execution record is invalid")
         return execution
 
     def public_status(self, run_id: str) -> dict:
@@ -315,8 +301,6 @@ class Orchestrator:
             "task_id": run["task_id"],
             "phase": run["phase"],
             "remaining_seconds": self._remaining_seconds(run["deadline"]),
-            "dryruns": run["dryruns"],
-            "dryrun_active": run_id in self._active_dryruns,
             "device_ready": bool(run["device"] and run["device"].get("ready")),
             "device_generation": run["device"].get("generation") if run["device"] else None,
             "registered_domains": self.certificates.registry(run_id).get("domains", []),

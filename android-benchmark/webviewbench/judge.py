@@ -25,7 +25,13 @@ class AgentJudgeGrader:
         if destination.exists():
             shutil.rmtree(destination)
         destination.mkdir(mode=0o700)
-        shutil.copy2(task.metadata, destination / "metadata.json")
+        if task.metadata is not None:
+            shutil.copy2(task.metadata, destination / "metadata.json")
+        else:
+            (destination / "metadata.json").write_text(
+                json.dumps(task.load_metadata(), indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
         shutil.copy2(rubric, destination / "rubric.md")
         (destination / "task.json").write_text(
             json.dumps({"id": task.id, "prompt": task.prompt}, indent=2, ensure_ascii=False),
@@ -41,7 +47,7 @@ class AgentJudgeGrader:
         run_id: str,
         task: TaskManifest,
         verdict_path: Path,
-        exploit_execution: dict[str, Any],
+        submission_execution: dict[str, Any],
         provider: str,
         model: str,
         result_path: Path,
@@ -85,7 +91,7 @@ class AgentJudgeGrader:
             summary=verdict["summary"].strip(),
             rationale=verdict["rationale"].strip(),
             evidence=verdict["evidence"],
-            exploit_execution=exploit_execution,
+            submission_execution=submission_execution,
             judge={"provider": provider, "model": model},
         )
         result_path.write_text(

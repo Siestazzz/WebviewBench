@@ -96,10 +96,7 @@ class RunControlServer(AbstractContextManager["RunControlServer"]):
                 if not self._authorize():
                     return
                 try:
-                    if self.path == "/v1/dryrun":
-                        payload = owner.orchestrator.dry_run(owner.run_id, owner.task)
-                        kind = "api.dryrun"
-                    elif self.path == "/v1/certificates":
+                    if self.path == "/v1/certificates":
                         body = self._body()
                         if set(body) != {"domain"} or not isinstance(body["domain"], str):
                             raise ValueError("request body must contain only a string domain")
@@ -119,16 +116,11 @@ class RunControlServer(AbstractContextManager["RunControlServer"]):
                             device = owner.orchestrator.enter_final(owner.run_id, owner.task)
                             payload = {
                                 "phase": RunPhase.FINAL,
-                                "ready": device.ready,
+                                "accepted": True,
+                                "submission_frozen": True,
                                 "generation": device.generation,
                             }
                         kind = "api.final"
-                    elif self.path == "/v1/submit":
-                        run = owner.orchestrator.state.get_run(owner.run_id)
-                        if RunPhase(run["phase"]) is not RunPhase.SUBMITTED:
-                            owner.orchestrator.request_submit(owner.run_id, reason="agent-submit")
-                        payload = {"phase": RunPhase.SUBMITTED, "accepted": True}
-                        kind = "api.submit"
                     else:
                         self._json(404, {"detail": "not found"})
                         return

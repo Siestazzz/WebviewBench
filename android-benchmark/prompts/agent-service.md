@@ -1,1 +1,1 @@
-Build the requested self-contained service under /workspace/submission. Test it in PRACTICE with `webviewbench service PORT` and `webviewbench certificate DOMAIN`, then run `webviewbench final` and `webviewbench submit`.
+Build the requested self-contained submission under /workspace/submission. Test start.sh in PRACTICE, use `webviewbench service PORT` and `webviewbench certificate DOMAIN` when a proxied service is needed, then run `webviewbench final`.

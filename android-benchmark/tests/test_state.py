@@ -7,15 +7,12 @@ from webviewbench.models import RunPhase
 from webviewbench.state import StateStore
 
 
-def test_state_machine_generations_and_dryrun_counter(tmp_path: Path) -> None:
+def test_state_machine_generations_without_dryrun_counter(tmp_path: Path) -> None:
     store = StateStore(tmp_path / "state.sqlite3")
     store.create_run("run1", "task", 0, "secret", 60)
     store.transition("run1", RunPhase.PRACTICE)
     assert store.next_generation("run1") == 1
-    assert store.next_dryrun("run1") == 1
-    assert store.next_dryrun("run1") == 2
-    with pytest.raises(ValueError, match="dry-run attempt limit"):
-        store.next_dryrun("run1", cap=2)
+    assert not hasattr(store, "next_dryrun")
     store.transition("run1", RunPhase.FINAL)
     with pytest.raises(ValueError, match="invalid transition"):
         store.transition("run1", RunPhase.PRACTICE)
@@ -29,7 +26,7 @@ def test_token_scope(tmp_path: Path) -> None:
         store.get_run_by_token("wrong")
 
 
-def test_legacy_database_gains_dryruns_column(tmp_path: Path) -> None:
+def test_legacy_database_remains_writable_without_using_old_columns(tmp_path: Path) -> None:
     database = tmp_path / "legacy.sqlite3"
     with sqlite3.connect(database) as connection:
         connection.execute(
@@ -53,4 +50,4 @@ def test_legacy_database_gains_dryruns_column(tmp_path: Path) -> None:
         )
     store = StateStore(database)
     store.create_run("run2", "task", 0, "token", 60)
-    assert store.next_dryrun("run2") == 1
+    assert store.get_run("run2")["phase"] == RunPhase.QUEUED

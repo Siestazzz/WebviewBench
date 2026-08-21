@@ -59,10 +59,11 @@ def test_test_agent_prompt_contains_contract_but_no_hidden_metadata(tmp_path: Pa
     assert "webviewbench status" in prompt
     assert "remaining seconds" in prompt
     assert "webviewbench service PORT" in prompt
-    assert "webviewbench dryrun" in prompt
-    assert "/workspace/dryruns" in prompt
+    assert "webviewbench dryrun" not in prompt
+    assert "/workspace/dryruns" not in prompt
     assert "webviewbench final" in prompt
-    assert "exploit.sh" in prompt
+    assert "Do not create exploit.sh" in prompt
+    assert "There is no separate submit command" in prompt
     assert "never replaced" in prompt
     assert "hidden.package" not in prompt
     assert "hidden.Activity" not in prompt

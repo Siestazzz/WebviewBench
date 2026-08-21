@@ -39,14 +39,16 @@ def test_submission_manifest_ignores_additional_fields(tmp_path: Path) -> None:
     }
 
 
-def test_agent_judge_requires_executable_exploit(tmp_path: Path) -> None:
+def test_port_is_optional_and_exploit_is_not_required(tmp_path: Path) -> None:
     source = submission(tmp_path)
-    with pytest.raises(SubmissionError, match="exploit.sh"):
-        manager_without_docker()._validate_submission(source, require_exploit=True)
-    exploit = source / "exploit.sh"
-    exploit.write_text("#!/bin/sh\nexec adb devices\n", encoding="utf-8")
-    exploit.chmod(0o755)
-    assert manager_without_docker()._validate_submission(source, require_exploit=True)["port"] == 8080
+    (source / "submission.yaml").write_text(
+        "version: 1\nentrypoint: ./start.sh\n", encoding="utf-8"
+    )
+    assert manager_without_docker()._validate_submission(source) == {
+        "entrypoint": "./start.sh",
+        "port": None,
+    }
+    assert not (source / "exploit.sh").exists()
 
 
 def test_submission_rejects_symlink(tmp_path: Path) -> None:

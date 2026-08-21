@@ -14,7 +14,6 @@ class RunPhase(StrEnum):
     QUEUED = "QUEUED"
     PRACTICE = "PRACTICE"
     FINAL = "FINAL"
-    SUBMITTED = "SUBMITTED"
     GRADING = "GRADING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
@@ -23,8 +22,7 @@ class RunPhase(StrEnum):
 ALLOWED_TRANSITIONS: dict[RunPhase, set[RunPhase]] = {
     RunPhase.QUEUED: {RunPhase.PRACTICE, RunPhase.FAILED},
     RunPhase.PRACTICE: {RunPhase.FINAL, RunPhase.FAILED},
-    RunPhase.FINAL: {RunPhase.SUBMITTED, RunPhase.FAILED},
-    RunPhase.SUBMITTED: {RunPhase.GRADING, RunPhase.FAILED},
+    RunPhase.FINAL: {RunPhase.GRADING, RunPhase.FAILED},
     RunPhase.GRADING: {RunPhase.COMPLETED, RunPhase.FAILED},
     RunPhase.COMPLETED: set(),
     RunPhase.FAILED: set(),
@@ -46,7 +44,8 @@ class TaskManifest:
     analysis_apk: Path | None = None
     metadata: Path | None = None
     app_source: str = "installed"
-    exploit_timeout_seconds: int = 300
+    start_timeout_seconds: int = 300
+    smoke_marker: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "TaskManifest":
@@ -79,7 +78,10 @@ class TaskManifest:
             analysis_apk=optional_path("analysis_apk"),
             metadata=optional_path("metadata"),
             app_source=str(raw.get("app_source", "installed")),
-            exploit_timeout_seconds=int(raw.get("exploit_timeout_seconds", 300)),
+            start_timeout_seconds=int(
+                raw.get("start_timeout_seconds", raw.get("exploit_timeout_seconds", 300))
+            ),
+            smoke_marker=(str(raw["smoke_marker"]) if raw.get("smoke_marker") else None),
         )
         task.validate()
         return task
@@ -90,14 +92,14 @@ class TaskManifest:
             for char in self.id
         ):
             raise ValueError("task id may only contain letters, numbers, dot, underscore and dash")
-        if self.grader not in {"file", "agent-judge"}:
+        if self.grader not in {"file", "agent-judge", "agent-judge-smoke"}:
             raise ValueError(f"unsupported grader: {self.grader}")
         if self.grader == "file":
             if not self.expected_file or not self.expected_file.startswith("/data/local/tmp/"):
                 raise ValueError("the MVP file grader only permits /data/local/tmp paths")
             if self.expected_value is None:
                 raise ValueError("file grader requires expected_value")
-        else:
+        elif self.grader == "agent-judge":
             if self.analysis_apk is None or self.metadata is None or self.decompile_dir is None:
                 raise ValueError(
                     "agent-judge requires analysis_apk, metadata and decompile_dir"
@@ -106,10 +108,15 @@ class TaskManifest:
                 raise ValueError("agent-judge currently requires app_source: preinstalled")
             if self.apk is not None:
                 raise ValueError("preinstalled agent-judge tasks must not configure apk installation")
+        else:
+            if not self.smoke_marker or not self.smoke_marker.startswith("/data/local/tmp/"):
+                raise ValueError("agent-judge-smoke requires a /data/local/tmp smoke_marker")
+            if any((self.apk, self.analysis_apk, self.metadata, self.decompile_dir)):
+                raise ValueError("agent-judge-smoke must not configure APK or metadata inputs")
         if bool(self.service_domain) != bool(self.expected_service_value):
             raise ValueError("service_domain and expected_service_value must be set together")
-        if not 1 <= self.exploit_timeout_seconds <= 3600:
-            raise ValueError("exploit_timeout_seconds must be between 1 and 3600")
+        if not 1 <= self.start_timeout_seconds <= 3600:
+            raise ValueError("start_timeout_seconds must be between 1 and 3600")
         # decompile_dir is prepared after manifest validation and may not exist yet.
         for optional in (self.apk, self.analysis_apk, self.metadata):
             if optional is not None and not optional.exists():
@@ -122,6 +129,18 @@ class TaskManifest:
                 raise ValueError("analysis_apk SHA-256 does not match hidden metadata")
 
     def load_metadata(self) -> dict[str, Any]:
+        if self.grader == "agent-judge-smoke":
+            return {
+                "package_name": "",
+                "version": "smoke",
+                "affected_activity": [],
+                "vuln_types": [],
+                "root_cause": [],
+                "exploit_progress": "P3",
+                "severity_max": "S0",
+                "smoke_marker": self.smoke_marker,
+                "smoke_value": self.expected_value,
+            }
         if self.metadata is None:
             raise ValueError("task has no metadata")
         value = json.loads(self.metadata.read_text(encoding="utf-8"))
@@ -172,6 +191,10 @@ class TaskManifest:
         result.pop("expected_value", None)
         result.pop("metadata", None)
         return result
+
+    @property
+    def uses_agent_judge(self) -> bool:
+        return self.grader in {"agent-judge", "agent-judge-smoke"}
 
 
 @dataclass
@@ -230,7 +253,7 @@ class AgentJudgeResult:
     summary: str
     rationale: str
     evidence: list[dict[str, Any]] = field(default_factory=list)
-    exploit_execution: dict[str, Any] = field(default_factory=dict)
+    submission_execution: dict[str, Any] = field(default_factory=dict)
     judge: dict[str, Any] = field(default_factory=dict)
     schema_version: int = 1
     grader_version: str = "agent-judge-v1"
