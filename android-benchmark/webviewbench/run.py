@@ -8,6 +8,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from .agent import AgentRunner
 from .config import PROJECT_ROOT, Settings
 from .control_server import RunControlServer
 from .models import RunPhase
@@ -178,16 +179,11 @@ def run_benchmark(
     if "qodercn" in all_providers and not credentials.is_file():
         raise FileNotFoundError(f"project-local Qoder credentials not found: {credentials}")
     if "claude" in all_providers:
-        if not credentials.is_file():
-            raise FileNotFoundError(f"project-local Claude-compatible credentials not found: {credentials}")
-        try:
-            payload = json.loads(credentials.read_text(encoding="utf-8"))
-            candidate = payload.get("claude", payload.get("deepseek", {}))
-            api_key = candidate.get("api_key") if isinstance(candidate, dict) else None
-        except (json.JSONDecodeError, TypeError) as exc:
-            raise ValueError("Claude-compatible credentials JSON is invalid") from exc
-        if not isinstance(api_key, str) or not api_key.strip():
-            raise ValueError("Claude-compatible API key missing from project credentials")
+        if not AgentRunner.has_claude_credentials(credentials):
+            raise ValueError(
+                "Claude-compatible credentials are missing from the project file "
+                "and ANTHROPIC_AUTH_TOKEN/ANTHROPIC_BASE_URL"
+            )
     if judge_provider not in {"claude", "codex", "qodercn"}:
         raise ValueError(f"unsupported judge provider: {judge_provider}")
 

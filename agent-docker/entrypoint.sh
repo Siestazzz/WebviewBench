@@ -97,6 +97,7 @@ case "$AGENT_PROVIDER" in
     run_agent_and_capture_native "${args[@]}"
     status=$?
     set -e
+    # Copy only native session rollouts. Never export auth.json or config files.
     if [[ -d "$CODEX_HOME/sessions" ]]; then
       mkdir -p /logs/codex-state
       cp -a "$CODEX_HOME/sessions" /logs/codex-state/

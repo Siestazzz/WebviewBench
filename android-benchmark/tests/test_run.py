@@ -1,7 +1,14 @@
+import argparse
+
 import pytest
 
 from webviewbench.run import (
-    MAX_TEST_AGENT_SECONDS, AgentJob, RunResult, aggregate_exit_code, build_jobs,
+    MAX_TEST_AGENT_SECONDS,
+    AgentJob,
+    RunResult,
+    _providers,
+    aggregate_exit_code,
+    build_jobs,
 )
 
 
@@ -12,7 +19,7 @@ def test_agent_timeout_is_capped_at_60_minutes() -> None:
 def test_build_jobs_crosses_every_task_with_every_provider_once() -> None:
     jobs = build_jobs(
         ["task-a", "task-b"], ["codex", "qodercn", "claude"],
-        "codex-model", "qoder-model", "qwen3.7plus"
+        "codex-model", "qoder-model", "qwen3.7plus",
     )
     assert jobs == [
         AgentJob("task-a", "codex", "codex-model"),
@@ -33,8 +40,17 @@ def test_build_jobs_rejects_invalid_or_duplicate_values() -> None:
         build_jobs(["task", "task"], ["qodercn"], "c", "q", "a")
 
 
+def test_providers_accept_claude_and_reject_unknown() -> None:
+    assert _providers("claude,codex,qodercn") == ["claude", "codex", "qodercn"]
+    with pytest.raises(argparse.ArgumentTypeError, match="unsupported"):
+        _providers("claude,unknown")
+
+
 def result(code: int) -> RunResult:
-    return RunResult("run", "task", 0, "qodercn", "Qwen3.8-Max", 0, {"classification_code": code})
+    return RunResult(
+        "run", "task", 0, "claude", "qwen3.7plus", 0,
+        {"classification_code": code},
+    )
 
 
 def test_aggregate_exit_codes() -> None:

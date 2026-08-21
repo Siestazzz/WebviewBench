@@ -24,7 +24,7 @@ RUN curl --fail --location --retry 3 \
     && ln -s /opt/jadx/bin/jadx /usr/local/bin/jadx \
     && rm /tmp/jadx.zip
 
-# Keep both agent CLIs in the image so benchmarks can choose the provider at run
+# Keep all agent CLIs in the image so benchmarks can choose the provider at run
 # time. Versions are pinned by the built image digest in a real benchmark run.
 RUN npm install --global @anthropic-ai/claude-code @openai/codex @qodercn-ai/qoderclicn
 

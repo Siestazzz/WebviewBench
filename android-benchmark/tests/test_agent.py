@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,13 +61,15 @@ def test_run_model_cleans_relay_when_secret_setup_fails(tmp_path: Path) -> None:
         test_agent_image="test-agent",
     )
     credentials = tmp_path / "credentials.json"
-    credentials.write_text("{}", encoding="utf-8")
+    credentials.write_text(
+        '{"qodercn":{"personal_access_token":"test"}}', encoding="utf-8"
+    )
     apk = tmp_path / "target.apk"
     apk.write_bytes(b"apk")
     relay = SimpleNamespace(pid=4242)
     terminated: list[int] = []
     runner._proxy_environment = lambda slot, logs: ({}, relay)
-    runner._prepare_secret_volume = lambda *args: (_ for _ in ()).throw(
+    runner._prepare_provider_secret_volume = lambda *args: (_ for _ in ()).throw(
         RuntimeError("secret setup failed")
     )
     runner._terminate_group = terminated.append
@@ -90,3 +93,31 @@ def test_run_model_cleans_relay_when_secret_setup_fails(tmp_path: Path) -> None:
         )
 
     assert terminated == [4242]
+
+
+def test_claude_secret_is_scoped_to_selected_provider(tmp_path: Path) -> None:
+    source = tmp_path / "credentials.json"
+    source.write_text(
+        json.dumps(
+            {
+                "qodercn": {"personal_access_token": "must-not-leak"},
+                "claude": {"api_key": "claude-key", "base_url": "https://example.test"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    runner = object.__new__(AgentRunner)
+    captured: dict[str, object] = {}
+
+    def capture(run_id: str, kind: str, payload: bytes, target: str) -> str:
+        captured.update(json.loads(payload))
+        return "volume"
+
+    runner._prepare_secret_bytes_volume = capture
+    assert runner._prepare_provider_secret_volume(
+        "run", "test", "claude", source
+    ) == "volume"
+    assert captured == {
+        "version": 1,
+        "claude": {"api_key": "claude-key", "base_url": "https://example.test"},
+    }

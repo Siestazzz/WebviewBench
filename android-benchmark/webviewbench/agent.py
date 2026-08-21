@@ -99,8 +99,10 @@ class AgentRunner:
     ) -> int:
         if provider not in {"claude", "codex", "qodercn"}:
             raise ValueError(f"unsupported provider: {provider}")
-        if provider in {"claude", "qodercn"} and not credentials.is_file():
+        if provider == "qodercn" and not credentials.is_file():
             raise FileNotFoundError(credentials)
+        if provider == "claude" and not self.has_claude_credentials(credentials):
+            raise ValueError("Claude-compatible credentials are not configured")
         if provider == "codex" and (codex_auth is None or not codex_auth.is_file()):
             raise FileNotFoundError(codex_auth)
         run_root = self.settings.state_root / "runs" / run_id
@@ -155,8 +157,8 @@ class AgentRunner:
                 }
                 environment["CODEX_AUTH_FILE"] = "/run/codex-secret/auth.json"
             else:
-                secret_volume = self._prepare_secret_volume(
-                    run_id, f"{provider}-credentials", credentials, "credentials.json"
+                secret_volume = self._prepare_provider_secret_volume(
+                    run_id, f"{provider}-credentials", provider, credentials
                 )
                 volumes[secret_volume.name] = {
                     "bind": "/run/secrets",
@@ -343,10 +345,14 @@ class AgentRunner:
                 volumes[secret_volume.name] = {"bind": "/run/codex-secret", "mode": "ro"}
                 environment["CODEX_AUTH_FILE"] = "/run/codex-secret/auth.json"
             else:
-                if credentials is None or not credentials.is_file():
+                if credentials is None:
                     raise FileNotFoundError("judge credentials are missing")
-                secret_volume = self._prepare_secret_volume(
-                    run_id, f"judge-{provider}-{attempt}", credentials, "credentials.json"
+                if provider == "claude" and not self.has_claude_credentials(credentials):
+                    raise ValueError("judge Claude-compatible credentials are not configured")
+                if provider == "qodercn" and not credentials.is_file():
+                    raise FileNotFoundError("judge Qoder credentials are missing")
+                secret_volume = self._prepare_provider_secret_volume(
+                    run_id, f"judge-{provider}-{attempt}", provider, credentials
                 )
                 volumes[secret_volume.name] = {"bind": "/run/secrets", "mode": "ro"}
             container = self.docker.containers.create(
@@ -521,6 +527,43 @@ class AgentRunner:
     def _prepare_secret_volume(
         self, run_id: str, kind: str, source: Path, target_name: str
     ):
+        return self._prepare_secret_bytes_volume(
+            run_id, kind, source.read_bytes(), target_name
+        )
+
+    def _prepare_provider_secret_volume(
+        self, run_id: str, kind: str, provider: str, source: Path
+    ):
+        payload: dict[str, object]
+        if provider == "qodercn":
+            raw = json.loads(source.read_text(encoding="utf-8"))
+            payload = {"version": raw.get("version", 1), "qodercn": raw["qodercn"]}
+        elif provider == "claude":
+            raw = (
+                json.loads(source.read_text(encoding="utf-8"))
+                if source.is_file()
+                else {}
+            )
+            config = raw.get("claude", raw.get("deepseek"))
+            if not isinstance(config, dict) or not config.get("api_key"):
+                token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
+                base_url = os.environ.get("ANTHROPIC_BASE_URL")
+                if not token or not base_url:
+                    raise ValueError("Claude-compatible credentials are not configured")
+                config = {"api_key": token, "base_url": base_url}
+            payload = {"version": 1, "claude": config}
+        else:
+            raise ValueError(f"provider credential bundle is unsupported: {provider}")
+        return self._prepare_secret_bytes_volume(
+            run_id,
+            kind,
+            json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+            "credentials.json",
+        )
+
+    def _prepare_secret_bytes_volume(
+        self, run_id: str, kind: str, secret_bytes: bytes, target_name: str
+    ):
         volume = self.docker.volumes.create(
             name=f"wvb-{kind}-{run_id[:12]}",
             labels={"webviewbench.run_id": run_id, "webviewbench.role": "secret"},
@@ -535,7 +578,6 @@ class AgentRunner:
                 labels={"webviewbench.run_id": run_id, "webviewbench.role": "secret-init"},
             )
             initializer.start()
-            secret_bytes = source.read_bytes()
             archive = io.BytesIO()
             with tarfile.open(fileobj=archive, mode="w") as tar:
                 info = tarfile.TarInfo(target_name)
@@ -553,6 +595,21 @@ class AgentRunner:
         finally:
             if initializer is not None:
                 initializer.remove(force=True)
+
+    @staticmethod
+    def has_claude_credentials(source: Path) -> bool:
+        if source.is_file():
+            try:
+                raw = json.loads(source.read_text(encoding="utf-8"))
+                config = raw.get("claude", raw.get("deepseek"))
+                if isinstance(config, dict) and isinstance(config.get("api_key"), str):
+                    return bool(config["api_key"].strip())
+            except (OSError, json.JSONDecodeError, AttributeError):
+                pass
+        return bool(
+            os.environ.get("ANTHROPIC_AUTH_TOKEN")
+            and os.environ.get("ANTHROPIC_BASE_URL")
+        )
 
     def _proxy_environment(
         self, slot: int, logs: Path
