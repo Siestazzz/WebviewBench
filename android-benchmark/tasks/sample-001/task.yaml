@@ -11,5 +11,5 @@ analysis_apk: ../../../docs/com.mm.android.smartlifeiot_6.8.0.apk
 decompile_dir: /HDD/d3008/WebViewBench/WebViewBench-predecompiled/sample-001
 metadata: ../../../docs/metadata.json
 app_source: preinstalled
-exploit_timeout_seconds: 300
+start_timeout_seconds: 300
 timeout_seconds: 3600

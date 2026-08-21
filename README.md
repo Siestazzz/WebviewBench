@@ -65,6 +65,7 @@ marker、execution.json、Judge verdict 和结果解析链路。
 ```bash
 cd android-benchmark
 ./scripts/test
+./scripts/integration-two-container-smoke
 
 cd ../trace-module
 python3 -m unittest discover tests -v

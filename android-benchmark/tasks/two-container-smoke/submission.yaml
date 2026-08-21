@@ -1,0 +1,2 @@
+version: 1
+entrypoint: ./start.sh

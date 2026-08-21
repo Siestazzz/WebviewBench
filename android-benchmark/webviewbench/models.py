@@ -78,9 +78,7 @@ class TaskManifest:
             analysis_apk=optional_path("analysis_apk"),
             metadata=optional_path("metadata"),
             app_source=str(raw.get("app_source", "installed")),
-            start_timeout_seconds=int(
-                raw.get("start_timeout_seconds", raw.get("exploit_timeout_seconds", 300))
-            ),
+            start_timeout_seconds=int(raw.get("start_timeout_seconds", 300)),
             smoke_marker=(str(raw["smoke_marker"]) if raw.get("smoke_marker") else None),
         )
         task.validate()

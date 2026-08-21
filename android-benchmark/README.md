@@ -147,6 +147,9 @@ python3 -m traceextract extract \
 
 ```bash
 ./scripts/test
+
+# Real PRACTICE + fresh FINAL + Test/Judge images, with no model or APK
+./scripts/integration-two-container-smoke
 ```
 
 The unit suite does not start a real APK or vulnerability sample. It covers the

@@ -106,12 +106,6 @@ class Orchestrator:
             device = self._device_from_run(run)
             return self.services.register_practice_backend(run_id, device.docker_network, port)
 
-    def run_smoke_agent(self, run_id: str, task: TaskManifest) -> int:
-        run = self.state.get_run(run_id)
-        if RunPhase(run["phase"]) is not RunPhase.FINAL:
-            raise ValueError("smoke agent is only run against the FINAL device")
-        return self.agents.run_smoke(run_id, self._device_from_run(run), task)
-
     def run_model_agent(
         self,
         run_id: str,
@@ -196,7 +190,10 @@ class Orchestrator:
                     )
                     verdict_path = run_root / "judge-output" / "verdict.json"
                     last_error: JudgeVerdictError | None = None
-                    for attempt in (1, 2):
+                    # start.sh is a strict one-shot contract, so an invalid Judge
+                    # verdict fails the run instead of recreating a container and
+                    # replaying the submission on the same FINAL device.
+                    for attempt in (1,):
                         execution = self.agents.run_judge(
                             run_id, device, task, judge_provider, judge_model,
                             judge_reasoning_effort, credentials, codex_auth,
@@ -275,8 +272,8 @@ class Orchestrator:
             if run["device"]:
                 device = self._device_from_run(run)
                 self.devices.destroy(device)
-                self.devices.remove_network(device.docker_network)
                 self.state.set_device(run_id, None)
+            self.devices.remove_network(f"wvb-{run_id[:12]}")
             phase = RunPhase(run["phase"])
             if RunPhase.FAILED in ALLOWED_TRANSITIONS[phase]:
                 self.state.transition(run_id, RunPhase.FAILED, error=error)

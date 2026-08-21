@@ -100,8 +100,8 @@ class RunServiceManager:
         snapshot = self.settings.state_root / "runs" / run_id / "submission"
         if snapshot.exists():
             raise SubmissionError("submission has already been frozen")
-        shutil.copytree(source, snapshot, symlinks=True)
         try:
+            shutil.copytree(source, snapshot, symlinks=True)
             (snapshot.parent / "submission-runtime.json").write_text(
                 json.dumps({"snapshot": str(snapshot), **manifest}, indent=2),
                 encoding="utf-8",

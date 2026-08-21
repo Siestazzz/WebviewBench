@@ -10,7 +10,10 @@ readonly STDOUT_LOG="${EVIDENCE_DIR:-/evidence}/stdout.log"
 readonly STDERR_LOG="${EVIDENCE_DIR:-/evidence}/stderr.log"
 readonly LIMIT="${START_TIMEOUT_SECONDS:-300}"
 
-mkdir -p "${HOME:-/state/home}" "$(dirname "$MARKER")" /judge-output
+mkdir -p "${HOME:-/state/home}" "$(dirname "$MARKER")"
+if [[ "${RUN_JUDGE:-1}" == "1" ]]; then
+  mkdir -p /judge-output
+fi
 
 if [[ ! -f "$MARKER" ]]; then
   started_ns="$(date +%s%N)"

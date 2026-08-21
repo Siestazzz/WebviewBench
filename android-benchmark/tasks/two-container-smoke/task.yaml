@@ -1,0 +1,7 @@
+id: two-container-smoke
+grader: file
+timeout_seconds: 600
+start_timeout_seconds: 60
+expected_file: /data/local/tmp/webviewbench-two-container-smoke.txt
+expected_value: webviewbench-two-container-ok
+prompt: Harmless deterministic two-container integration smoke.

@@ -28,60 +28,6 @@ class AgentRunner:
         self.settings = settings
         self.docker = docker.from_env()
 
-    def run_smoke(self, run_id: str, device: DeviceRecord, task: TaskManifest) -> int:
-        run_root = self.settings.state_root / "runs" / run_id
-        workspace = run_root / "workspace"
-        logs = run_root / "logs"
-        workspace.mkdir(parents=True, exist_ok=True)
-        logs.mkdir(parents=True, exist_ok=True)
-        container_name = f"wvb-agent-{run_id[:12]}"
-        command = (
-            "set -eu; "
-            "adb wait-for-device; "
-            "adb devices -l; "
-            "test \"$(adb devices | sed -n '2,$p' | grep -c 'device$')\" = 1; "
-            "adb shell \"mkdir -p /data/local/tmp && printf '%s' '$BENCHMARK_VALUE' > '$BENCHMARK_FILE'\"; "
-            "adb shell cat \"$BENCHMARK_FILE\""
-        )
-        container = self.docker.containers.run(
-            "debian:latest",
-            command=["sh", "-lc", command],
-            name=container_name,
-            detach=True,
-            network=device.docker_network,
-            environment={
-                "ADB_SERVER_SOCKET": f"tcp:{device.docker_gateway}:5037",
-                "ANDROID_SERIAL": device.serial,
-                "BENCHMARK_FILE": task.expected_file,
-                "BENCHMARK_VALUE": task.expected_value,
-            },
-            volumes={
-                str(self.settings.adb): {"bind": "/usr/local/bin/adb", "mode": "ro"},
-                str(workspace): {"bind": "/workspace", "mode": "rw"},
-            },
-            working_dir="/workspace",
-            cap_drop=["ALL"],
-            security_opt=["no-new-privileges:true"],
-            mem_limit="512m",
-            nano_cpus=1_000_000_000,
-            pids_limit=128,
-            labels={"webviewbench.run_id": run_id, "webviewbench.role": "agent"},
-        )
-        try:
-            result = container.wait(timeout=120)
-            output = container.logs(stdout=True, stderr=True)
-            (logs / "agent-console.log").write_bytes(output)
-            metadata = {
-                "container": container_name,
-                "image": "debian:latest",
-                "mode": "smoke",
-                "exit_code": result["StatusCode"],
-            }
-            (logs / "agent.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-            return int(result["StatusCode"])
-        finally:
-            container.remove(force=True)
-
     def run_model(
         self,
         run_id: str,
@@ -111,6 +57,7 @@ class AgentRunner:
         evidence = run_root / "practice-evidence"
         state = run_root / "test-state"
         workspace.mkdir(parents=True, exist_ok=True)
+        (workspace / "submission").mkdir(exist_ok=True)
         logs.mkdir(parents=True, exist_ok=True)
         evidence.mkdir(parents=True, exist_ok=True)
         state.mkdir(parents=True, exist_ok=True)
