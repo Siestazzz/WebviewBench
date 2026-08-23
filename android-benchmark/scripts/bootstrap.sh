@@ -15,4 +15,4 @@ python3 -m pip install --upgrade --target "$DEPS_DIR" \
 
 echo "Project dependencies ready: $DEPS_DIR"
 echo "Run: $ROOT_DIR/scripts/wvb prepare"
-echo "Then: $ROOT_DIR/scripts/wvb run --task write-file --parallel 1 --providers codex"
+echo "Then: copy benchmark.example.yaml and samples.example.csv, run scripts/wvb validate, then scripts/wvb run"

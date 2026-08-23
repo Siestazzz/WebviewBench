@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import argparse
 import json
+from pathlib import Path
 
 from webviewbench.config import Settings
 from webviewbench.orchestrator import Orchestrator
 
 
 def main() -> None:
-    settings = Settings.load()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path, default=Path("benchmark.smoke.yaml"))
+    args = parser.parse_args()
+    settings = Settings.load(config_path=args.config)
     orchestrator = Orchestrator(settings)
     task = orchestrator.load_task("write-file")
     run_id, _ = orchestrator.create_run(task, 0)

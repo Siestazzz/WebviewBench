@@ -3,29 +3,24 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import os
 import shutil
+import subprocess
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-
-import docker
 
 from .config import Settings
 from .models import TaskManifest
 
 
-DECOMPILE_SCHEMA_VERSION = 1
-DECOMPILE_MEM_LIMIT = "8g"
-DECOMPILE_NANO_CPUS = 4_000_000_000
+DECOMPILE_SCHEMA_VERSION = 2
 DECOMPILE_ARGUMENTS = [
     "--show-bad-code",
     "--threads-count",
     "4",
-    "--output-dir",
-    "/output",
     "--log-level",
     "warn",
-    "/inputs/target.apk",
 ]
 
 
@@ -38,14 +33,12 @@ class DecompileManager:
 
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.docker = docker.from_env()
 
     def prepare(self, task: TaskManifest) -> Path:
-        if task.analysis_apk is None or task.decompile_dir is None:
-            raise DecompileError("task does not define analysis_apk and decompile_dir")
+        if task.analysis_apk is None:
+            raise DecompileError("task does not define analysis_apk")
         expected = (self.settings.predecompiled_root / task.id).resolve()
-        configured = task.decompile_dir.resolve()
-        if configured != expected:
+        if task.decompile_dir is not None and task.decompile_dir.resolve() != expected:
             raise DecompileError(
                 f"decompile_dir must be named after the sample id: {expected}"
             )
@@ -70,7 +63,8 @@ class DecompileManager:
             manifest.get("schema_version") == DECOMPILE_SCHEMA_VERSION
             and manifest.get("sample_id") == task.id
             and manifest.get("apk_sha256") == self._apk_sha256(task.analysis_apk)
-            and manifest.get("image") == self.settings.agent_image
+            and manifest.get("backend") == "host"
+            and manifest.get("jadx_version") == self._jadx_version()
             and manifest.get("arguments") == DECOMPILE_ARGUMENTS
             and (target / "sources").is_dir()
             and (target / "resources").is_dir()
@@ -84,40 +78,39 @@ class DecompileManager:
         staging = self.settings.predecompiled_root / f".{task.id}.building-{uuid.uuid4().hex}"
         staging.mkdir(mode=0o777)
         staging.chmod(0o777)
-        container = None
+        temporary_root = self.settings.predecompiled_root / f".{task.id}.jadx-tmp-{uuid.uuid4().hex}"
+        temporary_root.mkdir(mode=0o700)
         try:
-            command = (
-                "set -eu; umask 000; mkdir -p \"$JADX_CACHE_DIR\" \"$JADX_TMP_DIR\"; "
-                "jadx --version > /output/jadx-version.txt; "
-                "exec jadx \"$@\""
+            jadx = self._jadx()
+            version = self._jadx_version()
+            environment = os.environ.copy()
+            environment.setdefault(
+                "JADX_CACHE_DIR", str(self.settings.predecompiled_root / ".jadx-cache")
             )
-            container = self.docker.containers.create(
-                self.settings.agent_image,
-                entrypoint=["/bin/bash", "-lc"],
-                command=[command, "decompile", *DECOMPILE_ARGUMENTS],
-                network_disabled=True,
-                environment={
-                    "JADX_CACHE_DIR": "/tmp/jadx-cache",
-                    "JADX_TMP_DIR": "/tmp/jadx-tmp",
-                },
-                volumes={
-                    str(apk): {"bind": "/inputs/target.apk", "mode": "ro"},
-                    str(staging): {"bind": "/output", "mode": "rw"},
-                },
-                tmpfs={"/tmp": "rw,size=4g,mode=1777"},
-                mem_limit=DECOMPILE_MEM_LIMIT,
-                nano_cpus=DECOMPILE_NANO_CPUS,
-                pids_limit=512,
-                labels={
-                    "webviewbench.role": "decompile",
-                    "webviewbench.task_id": task.id,
-                },
-            )
-            container.start()
-            result = container.wait(timeout=1800)
-            console = container.logs(stdout=True, stderr=True)
+            environment["JADX_TMP_DIR"] = str(temporary_root)
+            command = [
+                str(jadx),
+                *DECOMPILE_ARGUMENTS,
+                "--output-dir",
+                str(staging),
+                str(apk),
+            ]
+            try:
+                result = subprocess.run(
+                    command,
+                    env=environment,
+                    capture_output=True,
+                    timeout=1800,
+                )
+            except subprocess.TimeoutExpired as exc:
+                console = (exc.stdout or b"") + (exc.stderr or b"")
+                (self.settings.predecompiled_root / f".{task.id}.last-error.log").write_bytes(
+                    console
+                )
+                raise DecompileError(f"host JADX timed out for {task.id}") from exc
+            console = result.stdout + result.stderr
             (staging / "jadx.log").write_bytes(console)
-            exit_code = int(result["StatusCode"])
+            exit_code = result.returncode
             accepted_error_completion = (
                 exit_code == 1 and b"finished with errors" in console
             )
@@ -126,16 +119,17 @@ class DecompileManager:
                     console
                 )
                 raise DecompileError(
-                    f"JADX failed for {task.id} with exit code {result['StatusCode']}"
+                    f"host JADX failed for {task.id} with exit code {exit_code}"
                 )
             if not (staging / "sources").is_dir() or not (staging / "resources").is_dir():
                 raise DecompileError("JADX output is missing sources or resources")
-            version = (staging / "jadx-version.txt").read_text(encoding="utf-8").strip()
+            (staging / "jadx-version.txt").write_text(version + "\n", encoding="utf-8")
             manifest = {
                 "schema_version": DECOMPILE_SCHEMA_VERSION,
                 "sample_id": task.id,
                 "apk_sha256": self._apk_sha256(apk),
-                "image": self.settings.agent_image,
+                "backend": "host",
+                "jadx_executable": str(jadx),
                 "jadx_version": version,
                 "jadx_exit_code": exit_code,
                 "completed_with_errors": accepted_error_completion,
@@ -157,8 +151,32 @@ class DecompileManager:
             shutil.rmtree(staging, ignore_errors=True)
             raise
         finally:
-            if container is not None:
-                container.remove(force=True)
+            shutil.rmtree(temporary_root, ignore_errors=True)
+
+    def _jadx(self) -> Path:
+        jadx = self.settings.jadx_path
+        if jadx is None or not jadx.is_file() or not os.access(jadx, os.X_OK):
+            raise DecompileError(
+                "host JADX executable not found; set WEBVIEWBENCH_JADX or JADX_HOME"
+            )
+        return jadx
+
+    def _jadx_version(self) -> str:
+        result = subprocess.run(
+            [str(self._jadx()), "--version"],
+            text=True,
+            errors="replace",
+            capture_output=True,
+            timeout=30,
+        )
+        if result.returncode:
+            raise DecompileError(
+                f"host JADX version check failed: {(result.stderr or result.stdout).strip()}"
+            )
+        version = result.stdout.strip()
+        if not version:
+            raise DecompileError("host JADX returned an empty version")
+        return version
 
     @staticmethod
     def _replace(staging: Path, target: Path) -> None:

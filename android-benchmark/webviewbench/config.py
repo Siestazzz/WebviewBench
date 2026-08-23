@@ -1,24 +1,237 @@
 from __future__ import annotations
 
-import os
+import csv
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CONFIG = PROJECT_ROOT / "benchmark.yaml"
+DEFAULT_SMOKE_CONFIG = PROJECT_ROOT / "benchmark.smoke.yaml"
+SAMPLE_COLUMNS = ["sampleid", "apk", "metadata", "preinstalled_avd"]
 
 
-def _load_project_env(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    if not path.is_file():
-        return values
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip().strip("'\"")
-    return values
+def _project_path(value: Path, project_root: Path) -> Path:
+    value = value.expanduser()
+    return value.resolve() if value.is_absolute() else (project_root / value).resolve()
+
+
+class RuntimeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    android_sdk_root: Path
+    jadx_path: Path
+    state_root: Path
+    predecompiled_root: Path
+    test_agent_image: str = "webviewbench-test-agent:dev"
+    judge_agent_image: str = "webviewbench-judge:dev"
+    parallel: int = Field(default=1, ge=1, le=32)
+    repetitions: int = Field(default=1, ge=1)
+    boot_timeout_seconds: int = Field(default=300, ge=1)
+    submission_start_timeout_seconds: int = Field(default=300, ge=1, le=3600)
+    emulator_port_base: int = Field(default=5580, ge=1, le=65534)
+    adb_server_port_base: int = Field(default=15037, ge=1, le=65535)
+    service_proxy_port_base: int = Field(default=19000, ge=1, le=65535)
+
+    @field_validator("test_agent_image", "judge_agent_image")
+    @classmethod
+    def nonempty_image(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("image name must not be empty")
+        return value.strip()
+
+
+class AgentProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    provider: Literal["claude", "codex", "qodercn"]
+    model: str
+    auth: Path
+    timeout_seconds: int = Field(ge=1, le=3600)
+    reasoning_effort: str = ""
+
+    @field_validator("id")
+    @classmethod
+    def valid_id(cls, value: str) -> str:
+        if not value or any(
+            char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+            for char in value
+        ):
+            raise ValueError("agent id may only contain letters, numbers, dot, underscore and dash")
+        return value
+
+    @field_validator("model")
+    @classmethod
+    def nonempty_model(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("agent model must not be empty")
+        return value.strip()
+
+
+class BenchmarkConfigDocument(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    version: Literal[1]
+    samples: Path
+    runtime: RuntimeConfig
+    test_agents: list[AgentProfile] = Field(min_length=1)
+    judge_agents: list[AgentProfile] = Field(min_length=1)
+
+
+@dataclass(frozen=True)
+class SampleSpec:
+    sampleid: str
+    apk: Path
+    metadata: Path
+    preinstalled_avd: Path
+
+
+@dataclass(frozen=True)
+class BenchmarkConfig:
+    path: Path
+    project_root: Path
+    samples_path: Path
+    runtime: RuntimeConfig
+    test_agents: tuple[AgentProfile, ...]
+    judge_agents: tuple[AgentProfile, ...]
+    samples: tuple[SampleSpec, ...]
+
+    @classmethod
+    def load(
+        cls,
+        path: Path | None = None,
+        *,
+        project_root: Path = PROJECT_ROOT,
+        validate_samples: bool = True,
+    ) -> "BenchmarkConfig":
+        config_path = _project_path(path or (project_root / "benchmark.yaml"), project_root)
+        try:
+            raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise FileNotFoundError(
+                f"benchmark config not found: {config_path}; copy benchmark.example.yaml first"
+            ) from exc
+        if not isinstance(raw, dict):
+            raise ValueError(f"benchmark config must be a YAML object: {config_path}")
+        try:
+            document = BenchmarkConfigDocument.model_validate(raw)
+        except ValidationError as exc:
+            raise ValueError(f"invalid benchmark config {config_path}: {exc}") from exc
+
+        runtime = document.runtime.model_copy(
+            update={
+                name: _project_path(getattr(document.runtime, name), project_root)
+                for name in (
+                    "android_sdk_root",
+                    "jadx_path",
+                    "state_root",
+                    "predecompiled_root",
+                )
+            }
+        )
+        test_agents = tuple(
+            profile.model_copy(update={"auth": _project_path(profile.auth, project_root)})
+            for profile in document.test_agents
+        )
+        judge_agents = tuple(
+            profile.model_copy(update={"auth": _project_path(profile.auth, project_root)})
+            for profile in document.judge_agents
+        )
+        cls._validate_unique_profiles(test_agents, judge_agents)
+        for profile in (*test_agents, *judge_agents):
+            if not profile.auth.is_file():
+                raise FileNotFoundError(f"agent auth file not found for {profile.id}: {profile.auth}")
+
+        samples_path = _project_path(document.samples, project_root)
+        samples = cls._load_samples(samples_path, project_root, validate_samples)
+        return cls(
+            path=config_path,
+            project_root=project_root.resolve(),
+            samples_path=samples_path,
+            runtime=runtime,
+            test_agents=test_agents,
+            judge_agents=judge_agents,
+            samples=samples,
+        )
+
+    @staticmethod
+    def _validate_unique_profiles(
+        test_agents: tuple[AgentProfile, ...], judge_agents: tuple[AgentProfile, ...]
+    ) -> None:
+        for role, profiles in (("test", test_agents), ("judge", judge_agents)):
+            ids = [profile.id for profile in profiles]
+            duplicates = sorted({item for item in ids if ids.count(item) > 1})
+            if duplicates:
+                raise ValueError(f"duplicate {role} agent ids: {', '.join(duplicates)}")
+
+    @staticmethod
+    def _load_samples(
+        path: Path, project_root: Path, validate_paths: bool
+    ) -> tuple[SampleSpec, ...]:
+        try:
+            handle = path.open(encoding="utf-8-sig", newline="")
+        except OSError as exc:
+            raise FileNotFoundError(f"samples CSV not found: {path}") from exc
+        with handle:
+            reader = csv.DictReader(handle)
+            if reader.fieldnames != SAMPLE_COLUMNS:
+                raise ValueError(
+                    f"samples CSV header must be exactly {','.join(SAMPLE_COLUMNS)}: {path}"
+                )
+            rows = list(reader)
+        if not rows:
+            raise ValueError(f"samples CSV must contain at least one sample: {path}")
+
+        samples: list[SampleSpec] = []
+        seen: set[str] = set()
+        for number, row in enumerate(rows, start=2):
+            if None in row:
+                raise ValueError(f"samples CSV row {number} contains extra columns")
+            if any(
+                value is None or not isinstance(value, str) or not value.strip()
+                for value in row.values()
+            ):
+                raise ValueError(f"samples CSV row {number} contains an empty field")
+            sampleid = row["sampleid"].strip()
+            if any(
+                char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+                for char in sampleid
+            ):
+                raise ValueError(f"invalid sampleid at CSV row {number}: {sampleid}")
+            if sampleid in seen:
+                raise ValueError(f"duplicate sampleid in samples CSV: {sampleid}")
+            seen.add(sampleid)
+            sample = SampleSpec(
+                sampleid=sampleid,
+                apk=_project_path(Path(row["apk"].strip()), project_root),
+                metadata=_project_path(Path(row["metadata"].strip()), project_root),
+                preinstalled_avd=_project_path(
+                    Path(row["preinstalled_avd"].strip()), project_root
+                ),
+            )
+            if validate_paths:
+                if sample.apk.suffix.lower() != ".apk" or not sample.apk.is_file():
+                    raise FileNotFoundError(f"sample APK not found for {sampleid}: {sample.apk}")
+                if sample.metadata.suffix.lower() != ".json" or not sample.metadata.is_file():
+                    raise FileNotFoundError(
+                        f"sample metadata not found for {sampleid}: {sample.metadata}"
+                    )
+                if sample.preinstalled_avd.suffix != ".avd" or not (
+                    sample.preinstalled_avd / "config.ini"
+                ).is_file():
+                    raise FileNotFoundError(
+                        f"preinstalled AVD not found for {sampleid}: {sample.preinstalled_avd}"
+                    )
+            samples.append(sample)
+        return tuple(samples)
+
+    def settings(self) -> "Settings":
+        return Settings.from_config(self)
 
 
 @dataclass(frozen=True)
@@ -26,7 +239,9 @@ class Settings:
     project_root: Path
     state_root: Path
     android_sdk_root: Path
-    max_concurrency: int = 8
+    predecompiled_root: Path
+    jadx_path: Path | None
+    max_concurrency: int = 1
     emulator_port_base: int = 5580
     adb_server_port_base: int = 15037
     boot_timeout_seconds: int = 300
@@ -34,9 +249,6 @@ class Settings:
     judge_image: str = "webviewbench-judge:dev"
     service_proxy_port_base: int = 19000
     base_avd_name: str = "webviewbench_api31_base"
-    predecompiled_root: Path = Path(
-        "/HDD/d3008/WebViewBench/WebViewBench-predecompiled"
-    )
 
     @property
     def adb(self) -> Path:
@@ -55,48 +267,39 @@ class Settings:
         return self.state_root / "runs.sqlite3"
 
     @classmethod
-    def load(cls, project_root: Path = PROJECT_ROOT) -> "Settings":
-        file_env = _load_project_env(project_root / ".env")
-
-        def get(name: str, default: str) -> str:
-            return os.environ.get(name, file_env.get(name, default))
-
-        default_sdk = Path.home() / "phy/workspace/languages/Android/Sdk"
-        state_value = Path(get("WEBVIEWBENCH_STATE_ROOT", ".state"))
-        if not state_value.is_absolute():
-            state_value = project_root / state_value
+    def from_config(cls, config: BenchmarkConfig) -> "Settings":
+        runtime = config.runtime
         settings = cls(
-            project_root=project_root,
-            state_root=state_value.resolve(),
-            android_sdk_root=Path(
-                get("ANDROID_SDK_ROOT", os.environ.get("ANDROID_HOME", str(default_sdk)))
-            ).resolve(),
-            max_concurrency=int(get("WEBVIEWBENCH_MAX_CONCURRENCY", "8")),
-            emulator_port_base=int(get("WEBVIEWBENCH_EMULATOR_PORT_BASE", "5580")),
-            adb_server_port_base=int(get("WEBVIEWBENCH_ADB_SERVER_PORT_BASE", "15037")),
-            boot_timeout_seconds=int(get("WEBVIEWBENCH_BOOT_TIMEOUT_SECONDS", "300")),
-            test_agent_image=get(
-                "WEBVIEWBENCH_TEST_AGENT_IMAGE",
-                get("WEBVIEWBENCH_AGENT_IMAGE", "webviewbench-test-agent:dev"),
-            ),
-            judge_image=get("WEBVIEWBENCH_JUDGE_IMAGE", "webviewbench-judge:dev"),
-            service_proxy_port_base=int(get("WEBVIEWBENCH_SERVICE_PROXY_PORT_BASE", "19000")),
-            predecompiled_root=Path(
-                get(
-                    "WEBVIEWBENCH_PREDECOMPILED_ROOT",
-                    "/HDD/d3008/WebViewBench/WebViewBench-predecompiled",
-                )
-            ).resolve(),
+            project_root=config.project_root,
+            state_root=runtime.state_root,
+            android_sdk_root=runtime.android_sdk_root,
+            predecompiled_root=runtime.predecompiled_root,
+            jadx_path=runtime.jadx_path,
+            max_concurrency=runtime.parallel,
+            emulator_port_base=runtime.emulator_port_base,
+            adb_server_port_base=runtime.adb_server_port_base,
+            boot_timeout_seconds=runtime.boot_timeout_seconds,
+            test_agent_image=runtime.test_agent_image,
+            judge_image=runtime.judge_agent_image,
+            service_proxy_port_base=runtime.service_proxy_port_base,
         )
         settings.validate()
         settings.state_root.mkdir(parents=True, exist_ok=True)
         return settings
 
+    @classmethod
+    def load(
+        cls,
+        project_root: Path = PROJECT_ROOT,
+        config_path: Path | None = None,
+    ) -> "Settings":
+        return BenchmarkConfig.load(config_path, project_root=project_root).settings()
+
     def validate(self) -> None:
-        if not 1 <= self.max_concurrency <= 32:
-            raise ValueError("WEBVIEWBENCH_MAX_CONCURRENCY must be between 1 and 32")
         if self.emulator_port_base % 2:
-            raise ValueError("WEBVIEWBENCH_EMULATOR_PORT_BASE must be even")
+            raise ValueError("runtime.emulator_port_base must be even")
         for required in (self.adb, self.emulator, self.avdmanager):
             if not required.is_file():
                 raise FileNotFoundError(f"Android SDK tool not found: {required}")
+        if self.jadx_path is None or not self.jadx_path.is_file():
+            raise FileNotFoundError(f"JADX executable not found: {self.jadx_path}")

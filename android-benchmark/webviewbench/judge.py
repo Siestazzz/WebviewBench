@@ -25,7 +25,12 @@ class AgentJudgeGrader:
         if destination.exists():
             shutil.rmtree(destination)
         destination.mkdir(mode=0o700)
-        if task.metadata is not None:
+        if task.grader == "agent-judge-apk-smoke":
+            (destination / "metadata.json").write_text(
+                json.dumps(task.judge_metadata(), indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        elif task.metadata is not None:
             shutil.copy2(task.metadata, destination / "metadata.json")
         else:
             (destination / "metadata.json").write_text(
@@ -74,7 +79,7 @@ class AgentJudgeGrader:
             isinstance(item, dict) for item in verdict["evidence"]
         ):
             raise JudgeVerdictError("judge evidence must be an array of objects")
-        severity_max = str(task.load_metadata()["severity_max"])
+        severity_max = str(task.judge_metadata()["severity_max"])
         try:
             outcome, code = classify_exploitation(progress, severity, severity_max)
         except ValueError as exc:

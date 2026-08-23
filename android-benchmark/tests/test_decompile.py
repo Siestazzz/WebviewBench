@@ -7,19 +7,38 @@ import pytest
 
 from webviewbench.decompile import (
     DECOMPILE_ARGUMENTS,
-    DECOMPILE_MEM_LIMIT,
-    DECOMPILE_NANO_CPUS,
     DECOMPILE_SCHEMA_VERSION,
     DecompileError,
     DecompileManager,
 )
 
 
+def make_jadx(path: Path) -> Path:
+    path.write_text(
+        """#!/usr/bin/env bash
+set -eu
+if [[ "${1:-}" == "--version" ]]; then
+  echo 1.5.1
+  exit 0
+fi
+out=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--output-dir" ]]; then out="$2"; shift 2; else shift; fi
+done
+mkdir -p "$out/sources" "$out/resources"
+printf 'class Example {}' > "$out/sources/Example.java"
+printf '<manifest />' > "$out/resources/AndroidManifest.xml"
+"""
+    )
+    path.chmod(0o755)
+    return path
+
+
 def make_manager(root: Path) -> DecompileManager:
     manager = object.__new__(DecompileManager)
     manager.settings = SimpleNamespace(
         predecompiled_root=root,
-        agent_image="webview-qoder-agent:dev",
+        jadx_path=make_jadx(root.parent / "jadx"),
     )
     return manager
 
@@ -37,7 +56,8 @@ def make_current_tree(root: Path, sample_id: str, apk: Path) -> Path:
                 "schema_version": DECOMPILE_SCHEMA_VERSION,
                 "sample_id": sample_id,
                 "apk_sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
-                "image": "webview-qoder-agent:dev",
+                "backend": "host",
+                "jadx_version": "1.5.1",
                 "arguments": DECOMPILE_ARGUMENTS,
             }
         )
@@ -49,8 +69,22 @@ def test_decompile_is_complete_and_uses_show_bad_code() -> None:
     assert "--show-bad-code" in DECOMPILE_ARGUMENTS
     assert "--no-res" not in DECOMPILE_ARGUMENTS
     assert "--threads-count" in DECOMPILE_ARGUMENTS
-    assert DECOMPILE_MEM_LIMIT == "8g"
-    assert DECOMPILE_NANO_CPUS == 4_000_000_000
+
+
+def test_build_runs_host_jadx_and_records_backend(tmp_path: Path) -> None:
+    root = tmp_path / "WebViewBench-predecompiled"
+    root.mkdir()
+    apk = tmp_path / "target.apk"
+    apk.write_bytes(b"apk")
+    manager = make_manager(root)
+    task = SimpleNamespace(id="sample-001", analysis_apk=apk)
+
+    target = manager._build(task, root / "sample-001")
+
+    manifest = json.loads((target / "build.json").read_text())
+    assert manifest["backend"] == "host"
+    assert manifest["jadx_version"] == "1.5.1"
+    assert (target / "sources" / "Example.java").is_file()
 
 
 def test_prepare_reuses_sample_named_complete_tree(tmp_path: Path) -> None:

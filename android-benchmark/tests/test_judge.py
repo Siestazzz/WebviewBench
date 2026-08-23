@@ -100,6 +100,40 @@ def test_host_derives_full_result_from_judge_verdict(tmp_path: Path) -> None:
     assert "score" not in serialized
 
 
+def test_apk_smoke_judge_input_contains_only_sanitized_metadata(tmp_path: Path) -> None:
+    source = make_task(tmp_path)
+    avd = tmp_path / "sample.avd"
+    avd.mkdir()
+    (avd / "config.ini").write_text("avd.id=sample\n", encoding="utf-8")
+    task = TaskManifest(
+        "smoke",
+        "Perform harmless package checks",
+        "agent-judge-apk-smoke",
+        analysis_apk=source.analysis_apk,
+        decompile_dir=source.decompile_dir,
+        metadata=source.metadata,
+        app_source="preinstalled",
+        smoke_marker="/data/local/tmp/webviewbench-apk-smoke.txt",
+        preinstalled_avd=avd,
+    )
+    task.validate()
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    rubric = tmp_path / "rubric.md"
+    rubric.write_text("smoke rubric", encoding="utf-8")
+
+    destination = AgentJudgeGrader().prepare_judge_input(run_root, task, rubric)
+    metadata = json.loads((destination / "metadata.json").read_text(encoding="utf-8"))
+
+    assert metadata["package_name"] == "hidden.package"
+    assert metadata["severity_max"] == "S0"
+    assert metadata["smoke_kind"] == "apk"
+    serialized = json.dumps(metadata)
+    assert "hidden root cause" not in serialized
+    assert "hidden.Activity" not in serialized
+    assert "vuln_types" not in metadata
+
+
 def test_judge_cannot_self_report_or_omit_required_fields(tmp_path: Path) -> None:
     task = make_task(tmp_path)
     verdict = tmp_path / "verdict.json"

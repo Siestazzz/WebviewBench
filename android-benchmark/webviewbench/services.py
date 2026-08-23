@@ -26,7 +26,7 @@ class RunServiceManager:
     def __init__(self, settings: Settings, certificates: CertificateManager):
         self.settings = settings
         self.certificates = certificates
-        self.docker = docker.from_env()
+        self.docker = docker.from_env(timeout=300)
         self._proxy_processes: dict[str, subprocess.Popen[bytes]] = {}
 
     def start_proxy(self, run_id: str, slot: int) -> None:
@@ -114,14 +114,29 @@ class RunServiceManager:
     def route_container(
         self, run_id: str, container, network_name: str, port: int | None, mode: str
     ) -> dict | None:
-        """Route immediately to a created Test/Judge container; never health-wait."""
+        """Route immediately to a started Test/Judge container; never health-wait.
+
+        The caller must start the container first: a created-but-not-started
+        container has no address on the network, and an empty ``host`` here
+        would silently break every FINAL proxy connection.
+        """
         route = self._read_route(run_id)
         if port is None:
             route["backend"] = None
             self._write_route(run_id, route)
             return None
         container.reload()
-        address = container.attrs["NetworkSettings"]["Networks"][network_name]["IPAddress"]
+        address = (
+            container.attrs.get("NetworkSettings", {})
+            .get("Networks", {})
+            .get(network_name, {})
+            .get("IPAddress", "")
+        )
+        if not address:
+            raise SubmissionError(
+                f"container {container.name} has no address on {network_name}; "
+                "route it only after container.start()"
+            )
         route["backend"] = {
             "host": address,
             "port": port,

@@ -69,6 +69,33 @@ def test_agent_judge_metadata_is_validated_but_not_public(tmp_path: Path) -> Non
     assert "S2" not in public
 
 
+def test_apk_smoke_judge_metadata_is_sanitized(tmp_path: Path) -> None:
+    task = judge_task(tmp_path)
+    avd = tmp_path / "sample.avd"
+    avd.mkdir()
+    (avd / "config.ini").write_text("avd.id=sample\n", encoding="utf-8")
+    smoke = TaskManifest(
+        id="smoke",
+        prompt="harmless",
+        grader="agent-judge-apk-smoke",
+        analysis_apk=task.analysis_apk,
+        decompile_dir=task.decompile_dir,
+        metadata=task.metadata,
+        app_source="preinstalled",
+        smoke_marker="/data/local/tmp/webviewbench-apk-smoke.txt",
+        preinstalled_avd=avd,
+    )
+    smoke.validate()
+
+    hidden = json.dumps(smoke.judge_metadata())
+    assert "secret.package" in hidden
+    assert '"severity_max": "S0"' in hidden
+    assert '"smoke_kind": "apk"' in hidden
+    assert "secret root cause" not in hidden
+    assert "secret.Activity" not in hidden
+    assert str(avd) not in json.dumps(smoke.public_dict(), default=str)
+
+
 @pytest.mark.parametrize(
     ("progress", "achieved", "maximum", "outcome", "code"),
     [

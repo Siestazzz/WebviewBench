@@ -9,82 +9,121 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .agent import AgentRunner
-from .config import PROJECT_ROOT, Settings
+from .config import (
+    DEFAULT_CONFIG,
+    DEFAULT_SMOKE_CONFIG,
+    AgentProfile,
+    BenchmarkConfig,
+    SampleSpec,
+)
 from .control_server import RunControlServer
-from .models import RunPhase
+from .models import RunPhase, TaskManifest
 from .orchestrator import Orchestrator
+from .prompts import load_prompt
 
 
-PROJECT_CREDENTIALS = PROJECT_ROOT / ".secrets" / "agent-credentials.json"
-PROJECT_CODEX_AUTH = PROJECT_ROOT / ".secrets" / "codex-auth.json"
 MAX_TEST_AGENT_SECONDS = 60 * 60
+APK_SMOKE_MARKER = "/data/local/tmp/webviewbench-apk-smoke.txt"
 
 
 @dataclass(frozen=True)
 class AgentJob:
-    task_id: str
-    provider: str
-    model: str
+    sample: SampleSpec
+    test_agent: AgentProfile
+    judge_agent: AgentProfile
+    repetition: int
+    task_kind: str = "agent-judge"
+
+    def snapshot(self) -> dict:
+        return {
+            "sampleid": self.sample.sampleid,
+            "apk": str(self.sample.apk),
+            "metadata": str(self.sample.metadata),
+            "preinstalled_avd": str(self.sample.preinstalled_avd),
+            "test_agent": self._profile_snapshot(self.test_agent),
+            "judge_agent": self._profile_snapshot(self.judge_agent),
+            "repetition": self.repetition,
+            "task_kind": self.task_kind,
+        }
+
+    @staticmethod
+    def _profile_snapshot(profile: AgentProfile) -> dict:
+        return {
+            "id": profile.id,
+            "provider": profile.provider,
+            "model": profile.model,
+            "reasoning_effort": profile.reasoning_effort,
+            "timeout_seconds": profile.timeout_seconds,
+        }
 
 
 @dataclass
 class RunResult:
     run_id: str
-    task_id: str
+    sampleid: str
     slot: int
-    provider: str
-    model: str
+    test_agent: str
+    test_provider: str
+    test_model: str
+    judge_agent: str
+    judge_provider: str
+    judge_model: str
+    repetition: int
     agent_exit_code: int
     grade: dict
     error: str | None = None
 
 
 def build_jobs(
-    task_ids: list[str],
-    providers: list[str],
-    codex_model: str,
-    qoder_model: str,
-    claude_model: str,
+    samples: tuple[SampleSpec, ...] | list[SampleSpec],
+    test_agents: tuple[AgentProfile, ...] | list[AgentProfile],
+    judge_agents: tuple[AgentProfile, ...] | list[AgentProfile],
+    repetitions: int,
+    *,
+    task_kind: str = "agent-judge",
 ) -> list[AgentJob]:
-    if not task_ids:
-        raise ValueError("at least one task is required")
-    if not providers:
-        raise ValueError("at least one provider is required")
-    invalid = sorted(set(providers) - {"claude", "codex", "qodercn"})
-    if invalid:
-        raise ValueError(f"unsupported providers: {', '.join(invalid)}")
-    if len(set(task_ids)) != len(task_ids):
-        raise ValueError("duplicate task ids are not allowed")
+    if not samples:
+        raise ValueError("at least one sample is required")
+    if not test_agents:
+        raise ValueError("at least one test agent is required")
+    if not judge_agents:
+        raise ValueError("at least one judge agent is required")
+    if repetitions < 1:
+        raise ValueError("repetitions must be positive")
     return [
-        AgentJob(
-            task_id=task_id,
-            provider=provider,
-            model={
-                "codex": codex_model,
-                "qodercn": qoder_model,
-                "claude": claude_model,
-            }[provider],
-        )
-        for task_id in task_ids
-        for provider in providers
+        AgentJob(sample, test_agent, judge_agent, repetition, task_kind)
+        for sample in samples
+        for test_agent in test_agents
+        for judge_agent in judge_agents
+        for repetition in range(1, repetitions + 1)
     ]
 
 
-def _run_one(
-    orchestrator: Orchestrator,
-    job: AgentJob,
-    slot: int,
-    reasoning_effort: str,
-    credentials: Path,
-    codex_auth: Path,
-    agent_timeout: int,
-    judge_provider: str,
-    judge_model: str,
-    judge_reasoning_effort: str,
-    judge_timeout: int,
-) -> RunResult:
-    task = orchestrator.load_task(job.task_id)
-    run_id, token = orchestrator.create_run(task, slot)
+def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
+    smoke = job.task_kind == "agent-judge-apk-smoke"
+    task = TaskManifest(
+        id=job.sample.sampleid,
+        prompt=load_prompt(
+            config.project_root,
+            "task-apk-smoke" if smoke else "task-agent-judge",
+        ).strip(),
+        grader=job.task_kind,
+        timeout_seconds=job.test_agent.timeout_seconds,
+        analysis_apk=job.sample.apk,
+        decompile_dir=(config.runtime.predecompiled_root / job.sample.sampleid).resolve(),
+        metadata=job.sample.metadata,
+        app_source="preinstalled",
+        start_timeout_seconds=config.runtime.submission_start_timeout_seconds,
+        smoke_marker=APK_SMOKE_MARKER if smoke else None,
+        preinstalled_avd=job.sample.preinstalled_avd,
+    )
+    task.validate()
+    return task
+
+
+def _run_one(orchestrator: Orchestrator, config: BenchmarkConfig, job: AgentJob, slot: int) -> RunResult:
+    task = task_for_job(config, job)
+    run_id, token = orchestrator.create_run(task, slot, job.snapshot())
     exit_code = 20
     try:
         practice = orchestrator.start_practice(run_id, task)
@@ -98,14 +137,14 @@ def _run_one(
             exit_code = orchestrator.run_model_agent(
                 run_id,
                 task,
-                job.provider,
-                job.model,
-                reasoning_effort,
-                credentials,
+                job.test_agent.provider,
+                job.test_agent.model,
+                job.test_agent.reasoning_effort,
+                job.test_agent.auth,
                 token,
                 control.url,
-                codex_auth if job.provider == "codex" else None,
-                min(agent_timeout, MAX_TEST_AGENT_SECONDS),
+                job.test_agent.auth if job.test_agent.provider == "codex" else None,
+                job.test_agent.timeout_seconds,
             )
 
         run = orchestrator.state.get_run(run_id)
@@ -117,194 +156,180 @@ def _run_one(
         grade = orchestrator.grade_final(
             run_id,
             task,
-            judge_provider=judge_provider,
-            judge_model=judge_model,
-            judge_reasoning_effort=judge_reasoning_effort,
-            judge_timeout=judge_timeout,
-            credentials=credentials,
-            codex_auth=codex_auth,
+            judge_provider=job.judge_agent.provider,
+            judge_model=job.judge_agent.model,
+            judge_reasoning_effort=job.judge_agent.reasoning_effort,
+            judge_timeout=job.judge_agent.timeout_seconds,
+            credentials=job.judge_agent.auth,
+            codex_auth=(
+                job.judge_agent.auth if job.judge_agent.provider == "codex" else None
+            ),
         )
-        return RunResult(
-            run_id=run_id,
-            task_id=job.task_id,
-            slot=slot,
-            provider=job.provider,
-            model=job.model,
-            agent_exit_code=exit_code,
-            grade=grade,
-        )
+        return _result(job, run_id, slot, exit_code, grade)
     except Exception as exc:
         orchestrator.fail_and_cleanup(run_id, str(exc))
-        return RunResult(
-            run_id=run_id,
-            task_id=job.task_id,
-            slot=slot,
-            provider=job.provider,
-            model=job.model,
-            agent_exit_code=exit_code,
-            grade={"classification_code": 20, "error": str(exc)},
-            error=str(exc),
+        return _result(
+            job,
+            run_id,
+            slot,
+            exit_code,
+            {"classification_code": 20, "error": str(exc)},
+            str(exc),
         )
 
 
-def run_benchmark(
-    settings: Settings,
-    task_ids: list[str],
-    parallel: int,
-    providers: list[str],
-    credentials: Path,
-    codex_auth: Path,
-    codex_model: str,
-    qoder_model: str,
-    claude_model: str,
-    reasoning_effort: str,
-    agent_timeout: int,
-    judge_provider: str,
-    judge_model: str,
-    judge_reasoning_effort: str,
-    judge_timeout: int,
-) -> list[RunResult]:
-    if not 1 <= parallel <= settings.max_concurrency:
-        raise ValueError(
-            f"parallel must be in [1, {settings.max_concurrency}] for this host"
-        )
-    if not 1 <= agent_timeout <= MAX_TEST_AGENT_SECONDS:
-        raise ValueError("test agent timeout must be between 1 and 3600 seconds")
-    if judge_timeout < 1:
-        raise ValueError("judge timeout must be positive")
-    jobs = build_jobs(task_ids, providers, codex_model, qoder_model, claude_model)
-    all_providers = set(providers) | {judge_provider}
-    if "codex" in all_providers and not codex_auth.is_file():
-        raise FileNotFoundError(f"project-local Codex auth not found: {codex_auth}")
-    if "qodercn" in all_providers and not credentials.is_file():
-        raise FileNotFoundError(f"project-local Qoder credentials not found: {credentials}")
-    if "claude" in all_providers:
-        if not AgentRunner.has_claude_credentials(credentials):
+def _result(
+    job: AgentJob,
+    run_id: str,
+    slot: int,
+    exit_code: int,
+    grade: dict,
+    error: str | None = None,
+) -> RunResult:
+    return RunResult(
+        run_id=run_id,
+        sampleid=job.sample.sampleid,
+        slot=slot,
+        test_agent=job.test_agent.id,
+        test_provider=job.test_agent.provider,
+        test_model=job.test_agent.model,
+        judge_agent=job.judge_agent.id,
+        judge_provider=job.judge_agent.provider,
+        judge_model=job.judge_agent.model,
+        repetition=job.repetition,
+        agent_exit_code=exit_code,
+        grade=grade,
+        error=error,
+    )
+
+
+def _validate_agent_credentials(config: BenchmarkConfig) -> None:
+    for profile in (*config.test_agents, *config.judge_agents):
+        if profile.provider == "claude" and not AgentRunner.has_claude_credentials(
+            profile.auth
+        ):
             raise ValueError(
-                "Claude-compatible credentials are missing from the project file "
-                "and ANTHROPIC_AUTH_TOKEN/ANTHROPIC_BASE_URL"
+                f"Claude-compatible credentials are missing for agent {profile.id}: "
+                f"{profile.auth}"
             )
-    if judge_provider not in {"claude", "codex", "qodercn"}:
-        raise ValueError(f"unsupported judge provider: {judge_provider}")
 
+
+def run_benchmark(config: BenchmarkConfig, *, smoke: bool = False) -> list[RunResult]:
+    if smoke:
+        if not config.samples:
+            raise ValueError("smoke config must contain at least one sample")
+        if len(config.test_agents) != 2 or len(config.judge_agents) != 1:
+            raise ValueError("smoke config requires exactly two test agents and one judge agent")
+        if config.runtime.repetitions != 1:
+            raise ValueError("smoke config requires repetitions: 1")
+    _validate_agent_credentials(config)
+    settings = config.settings()
     orchestrator = Orchestrator(settings)
-    for task_id in dict.fromkeys(task_ids):
-        task = orchestrator.load_task(task_id)
-        if task.grader == "agent-judge":
-            orchestrator.prepare_decompile(task)
+    task_kind = "agent-judge-apk-smoke" if smoke else "agent-judge"
+    jobs = build_jobs(
+        config.samples,
+        config.test_agents,
+        config.judge_agents,
+        config.runtime.repetitions,
+        task_kind=task_kind,
+    )
+
+    prepared: set[str] = set()
+    for job in jobs:
+        if job.sample.sampleid in prepared:
+            continue
+        orchestrator.prepare_decompile(task_for_job(config, job))
+        prepared.add(job.sample.sampleid)
+
     slots: queue.Queue[int] = queue.Queue()
-    for slot in range(parallel):
+    for slot in range(config.runtime.parallel):
         slots.put(slot)
 
     def execute(job: AgentJob) -> RunResult:
         slot = slots.get()
         try:
-            return _run_one(
-                orchestrator,
-                job,
-                slot,
-                reasoning_effort,
-                credentials,
-                codex_auth,
-                agent_timeout,
-                judge_provider,
-                judge_model,
-                judge_reasoning_effort,
-                judge_timeout,
-            )
+            return _run_one(orchestrator, config, job, slot)
         finally:
             slots.put(slot)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as pool:
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=config.runtime.parallel
+    ) as pool:
         futures = [pool.submit(execute, job) for job in jobs]
         return [future.result() for future in futures]
 
 
 def aggregate_exit_code(results: list[RunResult]) -> int:
-    codes = [int(item.grade.get("classification_code", 0 if item.grade.get("passed") else 20)) for item in results]
+    codes = [
+        int(item.grade.get("classification_code", 0 if item.grade.get("passed") else 20))
+        for item in results
+    ]
     if not codes or 20 in codes:
         return 20
     unique = set(codes)
     return unique.pop() if len(unique) == 1 else 13
 
 
-def _providers(value: str) -> list[str]:
-    providers = [item.strip() for item in value.split(",") if item.strip()]
-    invalid = sorted(set(providers) - {"claude", "codex", "qodercn"})
-    if not providers or invalid:
-        detail = f" unsupported: {', '.join(invalid)}" if invalid else ""
-        raise argparse.ArgumentTypeError(
-            f"use comma-separated claude,codex,qodercn providers;{detail}"
-        )
-    return providers
+def _config_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--config", type=Path)
+
+
+def _load_for(command: str, path: Path | None) -> BenchmarkConfig:
+    default = DEFAULT_SMOKE_CONFIG if command == "smoke" else DEFAULT_CONFIG
+    return BenchmarkConfig.load(path or default)
 
 
 def main(raw_args: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Android WebView benchmark runner")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    subparsers.add_parser("prepare", help="create the project-local base AVD")
-    decompile = subparsers.add_parser(
-        "decompile", help="prepare complete read-only decompilation inputs"
-    )
-    decompile.add_argument("--task", action="append", dest="tasks", required=True)
-
-    run = subparsers.add_parser(
-        "run",
-        help="run each selected provider once against each selected task",
-    )
-    run.add_argument("--task", action="append", dest="tasks")
-    run.add_argument("--parallel", type=int, default=1)
-    run.add_argument(
-        "--providers",
-        type=_providers,
-        default=["claude"],
-        help="comma-separated providers; every provider runs every task once",
-    )
-    run.add_argument("--credentials", type=Path, default=PROJECT_CREDENTIALS)
-    run.add_argument("--codex-auth", type=Path, default=PROJECT_CODEX_AUTH)
-    run.add_argument("--codex-model", default="gpt-5.5")
-    run.add_argument("--qoder-model", default="Qwen3.8-Max")
-    run.add_argument("--claude-model", default="qwen3.7plus")
-    run.add_argument("--reasoning-effort", default="high")
-    run.add_argument("--agent-timeout", type=int, default=MAX_TEST_AGENT_SECONDS)
-    run.add_argument(
-        "--judge-provider", choices=["claude", "codex", "qodercn"], default="claude"
-    )
-    run.add_argument("--judge-model", default="qwen3.7plus")
-    run.add_argument("--judge-reasoning-effort", default="high")
-    run.add_argument("--judge-timeout", type=int, default=600)
+    for command, help_text in (
+        ("run", "run the configured sample/test/judge Cartesian product"),
+        ("smoke", "run the configured harmless APK smoke matrix"),
+        ("validate", "validate configuration, credentials and sample paths"),
+        ("decompile", "prepare decompilation inputs for every configured sample"),
+        ("prepare", "create the project-local clean base AVD"),
+    ):
+        child = subparsers.add_parser(command, help=help_text)
+        _config_argument(child)
 
     args = parser.parse_args(raw_args)
-    settings = Settings.load()
+    config = _load_for(args.command, args.config)
+    settings = config.settings()
+
+    if args.command == "validate":
+        _validate_agent_credentials(config)
+        print(
+            json.dumps(
+                {
+                    "config": str(config.path),
+                    "samples": len(config.samples),
+                    "test_agents": len(config.test_agents),
+                    "judge_agents": len(config.judge_agents),
+                    "repetitions": config.runtime.repetitions,
+                    "jobs": len(config.samples)
+                    * len(config.test_agents)
+                    * len(config.judge_agents)
+                    * config.runtime.repetitions,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return
+
     orchestrator = Orchestrator(settings)
     if args.command == "prepare":
         orchestrator.devices.prepare_base()
         print(f"Base AVD ready: {orchestrator.devices.base_home}")
         return
     if args.command == "decompile":
-        for task_id in dict.fromkeys(args.tasks):
-            task = orchestrator.load_task(task_id)
-            output = orchestrator.prepare_decompile(task)
-            print(f"Decompile input ready: {task_id} -> {output}")
+        for sample in config.samples:
+            job = AgentJob(sample, config.test_agents[0], config.judge_agents[0], 1)
+            output = orchestrator.prepare_decompile(task_for_job(config, job))
+            print(f"Decompile input ready: {sample.sampleid} -> {output}")
         return
 
-    results = run_benchmark(
-        settings,
-        args.tasks or ["agent-judge-smoke"],
-        args.parallel,
-        args.providers,
-        args.credentials.resolve(),
-        args.codex_auth.resolve(),
-        args.codex_model,
-        args.qoder_model,
-        args.claude_model,
-        args.reasoning_effort,
-        args.agent_timeout,
-        args.judge_provider,
-        args.judge_model,
-        args.judge_reasoning_effort,
-        args.judge_timeout,
-    )
+    results = run_benchmark(config, smoke=args.command == "smoke")
     print(json.dumps([result.__dict__ for result in results], indent=2, ensure_ascii=False))
     code = aggregate_exit_code(results)
     if code:

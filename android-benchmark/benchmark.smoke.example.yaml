@@ -1,0 +1,38 @@
+version: 1
+samples: samples.smoke.csv
+
+runtime:
+  android_sdk_root: /absolute/path/to/Android/Sdk
+  jadx_path: /absolute/path/to/jadx
+  state_root: /absolute/path/to/WebViewBench/state
+  predecompiled_root: /absolute/path/to/WebViewBench/predecompiled
+  test_agent_image: webviewbench-test-agent:dev
+  judge_agent_image: webviewbench-judge:dev
+  parallel: 1
+  repetitions: 1
+  boot_timeout_seconds: 300
+  submission_start_timeout_seconds: 300
+  emulator_port_base: 5580
+  adb_server_port_base: 15037
+  service_proxy_port_base: 19000
+
+test_agents:
+  - id: qoder-qwen3.7-plus
+    provider: qodercn
+    model: Qwen3.7-Plus
+    auth: .secrets/agent-credentials.json
+    timeout_seconds: 900
+  - id: claude-deepseek-v4-flash
+    provider: claude
+    model: deepseek-v4-flash
+    reasoning_effort: high
+    auth: .secrets/agent-credentials.json
+    timeout_seconds: 900
+
+judge_agents:
+  - id: judge-deepseek-v4-flash
+    provider: claude
+    model: deepseek-v4-flash
+    reasoning_effort: high
+    auth: .secrets/agent-credentials.json
+    timeout_seconds: 600

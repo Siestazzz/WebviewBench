@@ -4,6 +4,8 @@ import json
 import math
 import secrets
 import threading
+import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -12,7 +14,7 @@ from .agent import AgentRunner
 from .certificates import CertificateManager
 from .config import Settings
 from .decompile import DecompileManager
-from .device import HostEmulatorBackend
+from .device import DeviceError, HostEmulatorBackend
 from .grader import FileGrader
 from .judge import AgentJudgeGrader, JudgeVerdictError
 from .models import ALLOWED_TRANSITIONS, DeviceRecord, RunPhase, TaskManifest
@@ -37,12 +39,22 @@ class Orchestrator:
         self._locks_guard = threading.Lock()
 
     def load_task(self, task_id: str) -> TaskManifest:
-        return TaskManifest.load(self.settings.project_root / "tasks" / task_id / "task.yaml")
+        task = TaskManifest.load(
+            self.settings.project_root / "tasks" / task_id / "task.yaml"
+        )
+        if task.grader == "agent-judge":
+            task = replace(
+                task,
+                decompile_dir=(self.settings.predecompiled_root / task.id).resolve(),
+            )
+        return task
 
     def prepare_decompile(self, task: TaskManifest) -> Path:
         return self.decompiler.prepare(task)
 
-    def create_run(self, task: TaskManifest, slot: int) -> tuple[str, str]:
+    def create_run(
+        self, task: TaskManifest, slot: int, job_snapshot: dict | None = None
+    ) -> tuple[str, str]:
         if not 0 <= slot < self.settings.max_concurrency:
             raise ValueError(f"slot must be in [0, {self.settings.max_concurrency})")
         run_id = uuid4().hex
@@ -52,6 +64,10 @@ class Orchestrator:
         (run_root / "task.json").write_text(
             json.dumps(task.public_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
         )
+        if job_snapshot is not None:
+            (run_root / "job.json").write_text(
+                json.dumps(job_snapshot, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
         self.state.create_run(
             run_id,
             task.id,
@@ -66,8 +82,7 @@ class Orchestrator:
             run = self.state.get_run(run_id)
             if RunPhase(run["phase"]) is not RunPhase.QUEUED:
                 raise ValueError("run is not queued")
-            generation = self.state.next_generation(run_id)
-            device = self.devices.allocate(run_id, generation, int(run["slot"]), task)
+            device = self._allocate_device(run_id, int(run["slot"]), task)
             self.state.set_device(run_id, device.asdict())
             self.state.transition(run_id, RunPhase.PRACTICE)
             try:
@@ -159,10 +174,7 @@ class Orchestrator:
             registered_domains = list(self.certificates.registry(run_id).get("domains", []))
             self.devices.destroy(practice)
             self.state.set_device(run_id, None)
-            generation = self.state.next_generation(run_id)
-            device = self.devices.allocate(
-                run_id, generation, int(run["slot"]), task
-            )
+            device = self._allocate_device(run_id, int(run["slot"]), task)
             self.state.set_device(run_id, device.asdict())
             for domain in registered_domains:
                 self.services.register_domain(run_id, device, domain)
@@ -180,13 +192,7 @@ class Orchestrator:
                     self.agent_judge.prepare_judge_input(
                         run_root,
                         task,
-                        (
-                            self.settings.project_root / "prompts" / "smoke-rubric.md"
-                            if task.grader == "agent-judge-smoke"
-                            else self.settings.project_root.parent
-                            / "docs"
-                            / "WebViewBench评分准则.md"
-                        ),
+                        self._rubric_for(task),
                     )
                     verdict_path = run_root / "judge-output" / "verdict.json"
                     last_error: JudgeVerdictError | None = None
@@ -277,6 +283,29 @@ class Orchestrator:
             phase = RunPhase(run["phase"])
             if RunPhase.FAILED in ALLOWED_TRANSITIONS[phase]:
                 self.state.transition(run_id, RunPhase.FAILED, error=error)
+
+    def _allocate_device(
+        self,
+        run_id: str,
+        slot: int,
+        task: TaskManifest,
+    ) -> DeviceRecord:
+        for attempt in (1, 2):
+            generation = self.state.next_generation(run_id)
+            try:
+                return self.devices.allocate(run_id, generation, slot, task)
+            except DeviceError as exc:
+                if attempt == 2 or "emulator exited before boot" not in str(exc):
+                    raise
+                time.sleep(2)
+        raise AssertionError("device allocation retry loop did not return")
+
+    def _rubric_for(self, task: TaskManifest) -> Path:
+        if task.grader == "agent-judge-apk-smoke":
+            return self.settings.project_root / "prompts" / "apk-smoke-rubric.md"
+        if task.grader == "agent-judge-smoke":
+            return self.settings.project_root / "prompts" / "smoke-rubric.md"
+        return self.settings.project_root.parent / "docs" / "WebViewBench评分准则.md"
 
     @staticmethod
     def _read_start_execution(evidence: Path) -> dict:

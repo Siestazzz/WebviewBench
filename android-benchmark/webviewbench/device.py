@@ -31,7 +31,7 @@ class HostEmulatorBackend:
 
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.docker = docker.from_env()
+        self.docker = docker.from_env(timeout=300)
         self.base_home = settings.state_root / "base-avd"
         self._base_lock = threading.Lock()
 
@@ -89,7 +89,6 @@ class HostEmulatorBackend:
         return name, str(gateway)
 
     def allocate(self, run_id: str, generation: int, slot: int, task: TaskManifest) -> DeviceRecord:
-        self.prepare_base()
         run_root = self.settings.state_root / "runs" / run_id
         device_root = run_root / "devices" / f"device-{generation}"
         avd_home = device_root / "avd"
@@ -98,20 +97,19 @@ class HostEmulatorBackend:
         logs.mkdir(parents=True)
 
         avd_name = f"wvb_{run_id[:8]}_{generation}"
-        source_dir = self.base_home / f"{self.settings.base_avd_name}.avd"
+        if task.app_source == "preinstalled":
+            source_dir = self._preinstalled_avd_source(task)
+        else:
+            self.prepare_base()
+            source_dir = self.base_home / f"{self.settings.base_avd_name}.avd"
         target_dir = avd_home / f"{avd_name}.avd"
-        clone = subprocess.run(
-            ["cp", "-a", "--reflink=auto", str(source_dir), str(target_dir)],
-            capture_output=True,
-            text=True,
-        )
-        if clone.returncode:
-            raise DeviceError(f"failed to clone base AVD: {clone.stderr.strip()}")
+        self._clone_avd(source_dir, target_dir)
         (avd_home / f"{avd_name}.ini").write_text(
             f"avd.ini.encoding=UTF-8\npath={target_dir}\npath.rel=avd/{avd_name}.avd\ntarget=android-31\n",
             encoding="utf-8",
         )
         self._rewrite_avd_identity(target_dir / "config.ini", avd_name)
+        self._rewrite_avd_runtime_paths(target_dir, avd_home)
 
         emulator_port = self.settings.emulator_port_base + slot * 2
         adb_server_port = self.settings.adb_server_port_base + slot
@@ -359,8 +357,8 @@ class HostEmulatorBackend:
             for line in paths
             if line.startswith("package:")
         ]
-        if len(apk_paths) != 1:
-            raise DeviceError("preinstalled benchmark app must resolve to exactly one APK")
+        if not apk_paths:
+            raise DeviceError("preinstalled benchmark app is not installed")
         package_dump = self.adb(device, "shell", "dumpsys", "package", package_name, check=True).stdout
         versions = [
             line.split("=", 1)[1].strip()
@@ -369,17 +367,85 @@ class HostEmulatorBackend:
         ]
         if expected_version not in versions:
             raise DeviceError("preinstalled benchmark app version does not match hidden metadata")
-        remote_hash = self.adb(
-            device, "shell", "sha256sum", apk_paths[0], check=True
-        ).stdout.split()
-        if not remote_hash or remote_hash[0].lower() != expected_hash:
+        matching_paths = []
+        for apk_path in apk_paths:
+            remote_hash = self.adb(
+                device, "shell", "sha256sum", apk_path, check=True
+            ).stdout.split()
+            if remote_hash and remote_hash[0].lower() == expected_hash:
+                matching_paths.append(apk_path)
+        if len(matching_paths) != 1:
             raise DeviceError("preinstalled benchmark APK hash does not match the analysis APK")
         return {
             "package": package_name,
             "version": expected_version,
             "sha256": expected_hash,
-            "path": apk_paths[0],
+            "path": matching_paths[0],
         }
+
+    def _preinstalled_avd_source(self, task: TaskManifest) -> Path:
+        if task.preinstalled_avd is None:
+            raise DeviceError("preinstalled task does not define a preinstalled_avd path")
+        source = task.preinstalled_avd.resolve()
+        if source.suffix != ".avd":
+            raise DeviceError(f"preinstalled AVD path must end in .avd: {source}")
+        if not (source / "config.ini").is_file():
+            raise DeviceError(f"preinstalled AVD template not found: {source}")
+        return source
+
+    def _clone_avd(self, source: Path, target: Path) -> None:
+        """Clone an AVD without copying multi-gigabyte writable/snapshot layers."""
+        reflink = subprocess.run(
+            ["cp", "-a", "--reflink=always", "--sparse=always", str(source), str(target)],
+            capture_output=True,
+            text=True,
+        )
+        if reflink.returncode == 0:
+            return
+
+        shutil.rmtree(target, ignore_errors=True)
+
+        copied = subprocess.run(
+            [
+                "rsync",
+                "-a",
+                "--sparse",
+                "--exclude=*.qcow2",
+                "--exclude=/snapshots/",
+                f"{source}/",
+                f"{target}/",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if copied.returncode:
+            raise DeviceError(f"failed to clone AVD files: {copied.stderr.strip()}")
+
+        qemu_img = self.settings.emulator.parent / "qemu-img"
+        if not qemu_img.is_file():
+            raise DeviceError(f"qemu-img not found beside emulator: {qemu_img}")
+        for source_overlay in sorted(source.glob("*.qcow2")):
+            target_overlay = target / source_overlay.name
+            overlay = subprocess.run(
+                [
+                    str(qemu_img),
+                    "create",
+                    "-f",
+                    "qcow2",
+                    "-F",
+                    "qcow2",
+                    "-b",
+                    str(source_overlay.resolve()),
+                    str(target_overlay),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if overlay.returncode:
+                raise DeviceError(
+                    f"failed to create AVD overlay {source_overlay.name}: "
+                    f"{overlay.stderr.strip()}"
+                )
 
     def remove_network(self, name: str) -> None:
         try:
@@ -426,12 +492,42 @@ class HostEmulatorBackend:
         config.write_text("\n".join(filtered) + "\n", encoding="utf-8")
 
     @staticmethod
+    def _rewrite_avd_runtime_paths(avd_dir: Path, avd_home: Path) -> None:
+        hardware = avd_dir / "hardware-qemu.ini"
+        if not hardware.is_file():
+            return
+        local_path_keys = {
+            "disk.cachePartition.path",
+            "disk.dataPartition.path",
+            "disk.encryptionKeyPartition.path",
+            "disk.ramdisk.path",
+        }
+        rewritten = []
+        for line in hardware.read_text(encoding="utf-8").splitlines():
+            if "=" not in line:
+                rewritten.append(line)
+                continue
+            key, value = (part.strip() for part in line.split("=", 1))
+            if key in local_path_keys:
+                line = f"{key} = {avd_dir / Path(value).name}"
+            elif key == "android.avd.home":
+                line = f"{key} = {avd_home}"
+            rewritten.append(line)
+        hardware.write_text("\n".join(rewritten) + "\n", encoding="utf-8")
+
+    @staticmethod
     def _pid_alive(pid: int) -> bool:
         try:
             os.kill(pid, 0)
-            return True
         except ProcessLookupError:
             return False
+        try:
+            state = (Path("/proc") / str(pid) / "stat").read_text(
+                encoding="utf-8", errors="replace"
+            ).split()[2]
+        except (OSError, IndexError):
+            return False
+        return state != "Z"
 
     @staticmethod
     def _terminate_group(pid: int) -> None:

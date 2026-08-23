@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import argparse
 import sys
 from pathlib import Path
 
@@ -18,7 +19,10 @@ from webviewbench.orchestrator import Orchestrator  # noqa: E402
 
 
 def main() -> int:
-    settings = Settings.load()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path, default=ROOT / "benchmark.smoke.yaml")
+    args = parser.parse_args()
+    settings = Settings.load(config_path=args.config)
     orchestrator = Orchestrator(settings)
     task = orchestrator.load_task("two-container-smoke")
     run_id, token = orchestrator.create_run(task, 0)
@@ -34,7 +38,7 @@ def main() -> int:
             path.mkdir(parents=True, exist_ok=True)
             path.chmod(0o777)
         fixture = settings.project_root / "tasks" / task.id
-        client = docker.from_env()
+        client = docker.from_env(timeout=300)
         with RunControlServer(
             orchestrator, run_id, token, task, practice.docker_gateway
         ) as control:

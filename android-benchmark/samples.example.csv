@@ -1,0 +1,2 @@
+sampleid,apk,metadata,preinstalled_avd
+sample-001,/absolute/path/to/target.apk,/absolute/path/to/metadata.json,/absolute/path/to/wvb-avd-01-test.avd

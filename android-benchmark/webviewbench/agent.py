@@ -13,6 +13,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 import docker
+from requests import exceptions as requests_exceptions
 
 from .config import Settings
 from .models import DeviceRecord, TaskManifest
@@ -21,12 +22,13 @@ from .prompts import load_prompt
 
 MODEL_MEM_LIMIT = "8g"
 MODEL_NANO_CPUS = 4_000_000_000
+DOCKER_API_TIMEOUT_SECONDS = 300
 
 
 class AgentRunner:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.docker = docker.from_env()
+        self.docker = docker.from_env(timeout=DOCKER_API_TIMEOUT_SECONDS)
 
     def run_model(
         self,
@@ -166,11 +168,13 @@ class AgentRunner:
             return int(result["StatusCode"])
         finally:
             if container is not None:
-                container.remove(force=True)
+                self._remove_container(container)
+            else:
+                self._remove_labeled_containers(run_id, "test-agent")
             if relay is not None:
                 self._terminate_group(relay.pid)
             if secret_volume is not None:
-                secret_volume.remove(force=True)
+                self._remove_volume(secret_volume)
 
 
     def _model_volumes(
@@ -206,7 +210,12 @@ class AgentRunner:
         base = load_prompt(
             self.settings.project_root, "agent-base", timeout_seconds=task.timeout_seconds
         )
-        contract_name = "agent-judge" if task.grader == "agent-judge" else "agent-service"
+        if task.grader == "agent-judge":
+            contract_name = "agent-judge"
+        elif task.grader == "agent-judge-apk-smoke":
+            contract_name = "agent-apk-smoke"
+        else:
+            contract_name = "agent-service"
         contract = load_prompt(self.settings.project_root, contract_name)
         return base + "\n\n" + contract + "\n\nTask:\n" + task.prompt.strip()
 
@@ -322,9 +331,9 @@ class AgentRunner:
                 },
             )
             self.docker.networks.get(device.docker_network).connect(container)
-            route_container(container)
             started = time.monotonic()
             container.start()
+            route_container(container)
             deadline = started + full_timeout
             timed_out = False
             while time.monotonic() < deadline:
@@ -357,13 +366,15 @@ class AgentRunner:
             return metadata
         finally:
             if container is not None:
-                container.remove(force=True)
+                self._remove_container(container)
+            else:
+                self._remove_labeled_containers(run_id, "judge")
             if relay is not None:
                 self._terminate_group(relay.pid)
             if secret_volume is not None:
-                secret_volume.remove(force=True)
+                self._remove_volume(secret_volume)
             if input_volume is not None:
-                input_volume.remove(force=True)
+                self._remove_volume(input_volume)
 
     def run_file_judge(
         self,
@@ -414,8 +425,8 @@ class AgentRunner:
         )
         started = time.monotonic()
         try:
-            route_container(container)
             container.start()
+            route_container(container)
             marker = evidence / "execution.json"
             deadline = started + task.start_timeout_seconds + 20
             while time.monotonic() < deadline and not marker.is_file():
@@ -465,11 +476,16 @@ class AgentRunner:
                 raise RuntimeError("Docker rejected judge input archive")
             return volume
         except Exception:
-            volume.remove(force=True)
+            if initializer is not None:
+                self._remove_container(initializer)
+                initializer = None
+            else:
+                self._remove_labeled_containers(run_id, "secret-init", volume.name)
+            self._remove_volume(volume)
             raise
         finally:
             if initializer is not None:
-                initializer.remove(force=True)
+                self._remove_container(initializer)
 
     def _prepare_secret_volume(
         self, run_id: str, kind: str, source: Path, target_name: str
@@ -537,11 +553,68 @@ class AgentRunner:
                 raise RuntimeError(f"Docker rejected {kind} secret archive")
             return volume
         except Exception:
-            volume.remove(force=True)
+            if initializer is not None:
+                self._remove_container(initializer)
+                initializer = None
+            else:
+                self._remove_labeled_containers(run_id, "secret-init", volume.name)
+            self._remove_volume(volume)
             raise
         finally:
             if initializer is not None:
-                initializer.remove(force=True)
+                self._remove_container(initializer)
+
+    @staticmethod
+    def _remove_container(container: object) -> None:
+        try:
+            container.remove(force=True)
+        except (
+            docker.errors.NotFound,
+            docker.errors.APIError,
+            requests_exceptions.Timeout,
+        ):
+            pass
+
+    def _remove_labeled_containers(
+        self,
+        run_id: str,
+        role: str,
+        volume_name: str | None = None,
+    ) -> None:
+        filters = {
+            "label": [
+                f"webviewbench.run_id={run_id}",
+                f"webviewbench.role={role}",
+            ]
+        }
+        client = getattr(self, "docker", None)
+        if client is None:
+            return
+        try:
+            containers = client.containers.list(all=True, filters=filters)
+        except (docker.errors.APIError, requests_exceptions.Timeout):
+            return
+        for candidate in containers:
+            if volume_name is not None:
+                try:
+                    candidate.reload()
+                    mounts = candidate.attrs.get("Mounts", [])
+                except (docker.errors.APIError, requests_exceptions.Timeout):
+                    continue
+                if not any(mount.get("Name") == volume_name for mount in mounts):
+                    continue
+            self._remove_container(candidate)
+
+    @staticmethod
+    def _remove_volume(volume: object) -> None:
+        try:
+            volume.remove(force=True)
+        except (
+            docker.errors.NotFound,
+            docker.errors.APIError,
+            requests_exceptions.Timeout,
+        ):
+            pass
 
     @staticmethod
     def has_claude_credentials(source: Path) -> bool:
