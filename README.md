@@ -22,13 +22,16 @@ FINAL：   Judge + 全新隐藏 FINAL 设备
 
 Test 在 `/workspace/submission` 编写并直接排练一次性 `start.sh`。调用
 `webviewbench final` 后，平台冻结 submission、立即撤销 Test 的 ADB、最多等待
-Test 容器 5 秒退出，然后销毁 PRACTICE 并创建全新 FINAL。Judge 容器以同一用户
-先运行冻结的 `start.sh`，记录 `/evidence/execution.json`，再启动 Judge Agent。
+Test 容器 5 秒退出，然后销毁 PRACTICE 并将 Test run 持久化为 `SUBMITTED`。
+Judge 可以立即运行，也可以稍后通过 batch ID 启动；每次 Judge attempt 都创建全新
+FINAL，以同一用户先运行冻结的 `start.sh`，记录 `/evidence/execution.json`，再启动
+Judge Agent。
 
 没有 Submission Service、Dry-run Runner、replace、submit 或 exploit.sh。
 
-完整架构、submission 约束、隔离边界与运行参数见
-[android-benchmark/README.md](android-benchmark/README.md)。
+完整文档索引见 [docs/README.md](docs/README.md)。架构、submission 约束、
+隔离边界与运行参数见
+[docs/components/android-benchmark.md](docs/components/android-benchmark.md)。
 
 ## 构建
 
@@ -42,23 +45,26 @@ cd ../android-benchmark
 ./scripts/wvb prepare
 ```
 
-## 无害端到端任务
+## 配置与运行
 
-默认 provider/model 是 Claude Code + `qwen3.7plus`。配置忽略的
-`.secrets/agent-credentials.json` 后运行：
+复制 `android-benchmark/benchmark.example.yaml` 和 `samples.example.csv`，在唯一
+YAML 中配置宿主路径、Test/Judge Agent 与并发参数；CSV 每行直接指定 APK、metadata
+和预装 AVD。Test 只展开 samples × test_agents × repetitions；每份成功 submission
+再交给当前配置中的所有 Judge Agents。
 
 ```bash
 cd android-benchmark
-./scripts/wvb run \
-  --task agent-judge-smoke \
-  --providers claude \
-  --claude-model qwen3.7plus \
-  --judge-provider claude \
-  --judge-model qwen3.7plus
+cp benchmark.example.yaml benchmark.yaml
+cp samples.example.csv samples.csv
+./scripts/wvb validate
+./scripts/wvb test                 # 只跑 Test，输出 batch_id
+./scripts/wvb judge --batch ID     # 对该批次的冻结 submission 评分
+./scripts/wvb run
 ```
 
-该任务没有 APK、漏洞或攻击网络；只验证 Test/Judge、冻结、全新 FINAL、ADB
-marker、execution.json、Judge verdict 和结果解析链路。
+`./scripts/wvb test --smoke` 只运行无害 APK Test，`./scripts/wvb smoke` 或
+`./scripts/wvb run --smoke` 则运行完整 smoke。延迟 Judge 必须保留配置中的
+`runtime.state_root`，其中包含 frozen submission、批次索引和 Judge 所需的任务快照。
 
 ## 测试与 trace
 

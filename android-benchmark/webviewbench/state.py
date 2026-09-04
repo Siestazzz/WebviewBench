@@ -46,6 +46,12 @@ class StateStore:
                     end_reason TEXT,
                     error TEXT
                 );
+                CREATE TABLE IF NOT EXISTS batches (
+                    id TEXT PRIMARY KEY,
+                    task_kind TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    config_json TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     run_id TEXT NOT NULL REFERENCES runs(id),
@@ -62,6 +68,22 @@ class StateStore:
                 );
                 """
             )
+            columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(runs)").fetchall()
+            }
+            additions = {
+                "run_kind": "TEXT NOT NULL DEFAULT 'legacy'",
+                "batch_id": "TEXT",
+                "source_run_id": "TEXT",
+                "profile_id": "TEXT",
+                "attempt": "INTEGER",
+            }
+            for name, declaration in additions.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE runs ADD COLUMN {name} {declaration}")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_runs_batch ON runs(batch_id, run_kind, created_at)"
+            )
             # Legacy replacement/dry-run columns are intentionally left in existing
             # databases, but the two-container runtime no longer reads or updates them.
 
@@ -76,6 +98,12 @@ class StateStore:
         slot: int,
         token: str,
         timeout_seconds: int,
+        *,
+        run_kind: str = "test",
+        batch_id: str | None = None,
+        source_run_id: str | None = None,
+        profile_id: str | None = None,
+        attempt: int | None = None,
     ) -> dict[str, Any]:
         created = datetime.now(UTC)
         deadline = created + timedelta(seconds=timeout_seconds)
@@ -89,7 +117,8 @@ class StateStore:
                 if name in existing
             ]
             columns = [
-                "id", "task_id", "phase", "slot", "token_hash", "created_at", "deadline"
+                "id", "task_id", "phase", "slot", "token_hash", "created_at", "deadline",
+                "run_kind", "batch_id", "source_run_id", "profile_id", "attempt",
             ] + legacy
             values: list[Any] = [
                 run_id,
@@ -99,6 +128,11 @@ class StateStore:
                 self.hash_token(token),
                 created.isoformat(),
                 deadline.isoformat(),
+                run_kind,
+                batch_id,
+                source_run_id,
+                profile_id,
+                attempt,
             ] + [0] * len(legacy)
             db.execute(
                 f"INSERT INTO runs({', '.join(columns)}) "
@@ -107,6 +141,44 @@ class StateStore:
             )
         self.add_event(run_id, "run.created", {"slot": slot, "task_id": task_id})
         return self.get_run(run_id)
+
+    def create_batch(self, batch_id: str, task_kind: str, config: dict[str, Any]) -> dict[str, Any]:
+        created_at = utc_now()
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO batches(id, task_kind, created_at, config_json) VALUES(?,?,?,?)",
+                (batch_id, task_kind, created_at, json.dumps(config, sort_keys=True)),
+            )
+        return self.get_batch(batch_id)
+
+    def get_batch(self, batch_id: str) -> dict[str, Any]:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()
+        if row is None:
+            raise KeyError(batch_id)
+        result = dict(row)
+        result["config"] = json.loads(result.pop("config_json"))
+        return result
+
+    def batch_runs(self, batch_id: str, run_kind: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT id FROM runs WHERE batch_id=?"
+        values: list[Any] = [batch_id]
+        if run_kind is not None:
+            query += " AND run_kind=?"
+            values.append(run_kind)
+        query += " ORDER BY created_at, id"
+        with self._connect() as db:
+            rows = db.execute(query, values).fetchall()
+        return [self.get_run(str(row["id"])) for row in rows]
+
+    def next_attempt(self, source_run_id: str, profile_id: str) -> int:
+        with self._lock, self._connect() as db:
+            row = db.execute(
+                "SELECT COALESCE(MAX(attempt), 0) AS value FROM runs "
+                "WHERE run_kind='judge' AND source_run_id=? AND profile_id=?",
+                (source_run_id, profile_id),
+            ).fetchone()
+        return int(row["value"]) + 1
 
     def get_run(self, run_id: str) -> dict[str, Any]:
         with self._connect() as db:

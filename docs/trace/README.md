@@ -6,7 +6,8 @@
 
 只做「管道工」，不做解读：不分析、不评测、不对比、不做漂亮视图。
 
-完整规划见同目录 `PLAN.md`。
+完整规划见同目录 [`PLAN.md`](PLAN.md)，模块定位与边界见
+[`OVERVIEW.md`](OVERVIEW.md)。
 
 ## 现状（已对真实文件核实 2026-08-15）
 
@@ -19,9 +20,12 @@
 ## 目录结构
 
 ```
-trace-module/
+docs/trace/
   PLAN.md            # 规划文档
+  OVERVIEW.md        # 模块定位、架构与边界
   README.md          # 本文件
+
+trace-module/
   pyproject.toml     # 可选 pip install -e
   traceextract/      # 包
     events.py        # CanonicalEvent / SourceRef / Completeness …

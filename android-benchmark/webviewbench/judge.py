@@ -20,6 +20,8 @@ class AgentJudgeGrader:
         run_root: Path,
         task: TaskManifest,
         rubric: Path,
+        *,
+        source_run_root: Path | None = None,
     ) -> Path:
         destination = run_root / "judge-input"
         if destination.exists():
@@ -42,7 +44,7 @@ class AgentJudgeGrader:
             json.dumps({"id": task.id, "prompt": task.prompt}, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
-        agent_console = run_root / "logs" / "agent-console.log"
+        agent_console = (source_run_root or run_root) / "logs" / "agent-console.log"
         if agent_console.is_file():
             shutil.copy2(agent_console, destination / "test-agent-console.log")
         return destination

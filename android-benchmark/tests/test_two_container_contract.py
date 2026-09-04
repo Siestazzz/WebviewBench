@@ -92,6 +92,44 @@ def test_final_freezes_then_revokes_without_allocating_final_device() -> None:
     assert calls == ["freeze", "revoke", "transition:FINAL"]
 
 
+def test_finish_test_persists_context_and_releases_practice() -> None:
+    calls: list[str] = []
+    device = SimpleNamespace(docker_network="network")
+
+    class State:
+        def get_run(self, run_id: str) -> dict:
+            return {"phase": RunPhase.FINAL, "device": {"present": True}}
+
+        def transition(self, run_id: str, phase: RunPhase) -> None:
+            calls.append(f"transition:{phase}")
+
+        def set_device(self, run_id: str, value) -> None:
+            calls.append("clear-device")
+
+    orchestrator = object.__new__(Orchestrator)
+    orchestrator.state = State()
+    orchestrator.services = SimpleNamespace(
+        freeze_submission_context=lambda run_id: calls.append("context"),
+        cleanup=lambda run_id: calls.append("cleanup"),
+    )
+    orchestrator.devices = SimpleNamespace(
+        destroy=lambda value: calls.append("destroy"),
+        remove_network=lambda value: calls.append("remove-network"),
+    )
+    orchestrator._run_lock = lambda run_id: nullcontext()
+    orchestrator._device_from_run = lambda run: device
+
+    orchestrator.finish_test("run")
+    assert calls == [
+        "context",
+        "cleanup",
+        "destroy",
+        "remove-network",
+        "clear-device",
+        "transition:SUBMITTED",
+    ]
+
+
 def test_smoke_task_has_no_apk_or_hidden_metadata_dependency() -> None:
     task = TaskManifest.load(
         PROJECT_ROOT / "tasks" / "agent-judge-smoke" / "task.yaml"

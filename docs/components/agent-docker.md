@@ -31,7 +31,8 @@ are mounted read-only and are not baked into the image.
 - `codex` reads a separately mounted auth file or `codex.auth`.
 
 Claude Code can use any model exposed by the configured Anthropic-compatible
-endpoint; benchmark defaults currently select `qwen3.7plus`.
+endpoint. The image itself does not choose a benchmark model: every Test/Judge
+profile supplies its provider, model and auth path in `benchmark.yaml`.
 
 ## Self-test
 

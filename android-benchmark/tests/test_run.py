@@ -1,6 +1,9 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from webviewbench.config import (
     AgentProfile,
@@ -8,7 +11,15 @@ from webviewbench.config import (
     RuntimeConfig,
     SampleSpec,
 )
-from webviewbench.run import AgentJob, RunResult, aggregate_exit_code, build_jobs, task_for_job
+from webviewbench.run import (
+    AgentJob,
+    RunResult,
+    _judge_one_source,
+    aggregate_exit_code,
+    build_jobs,
+    run_full_batch,
+    task_for_job,
+)
 
 
 def profile(agent_id: str, provider: str = "claude") -> AgentProfile:
@@ -25,18 +36,17 @@ def sample(sampleid: str) -> SampleSpec:
     return SampleSpec(sampleid, Path("a.apk"), Path("m.json"), Path("a.avd"))
 
 
-def test_build_jobs_is_sample_test_judge_repetition_cartesian_product() -> None:
+def test_build_jobs_is_sample_test_repetition_cartesian_product() -> None:
     jobs = build_jobs(
         [sample("one")],
         [profile("qoder", "qodercn"), profile("claude")],
-        [profile("judge")],
         1,
         task_kind="agent-judge-apk-smoke",
     )
     assert len(jobs) == 2
-    assert [(job.sample.sampleid, job.test_agent.id, job.judge_agent.id, job.repetition) for job in jobs] == [
-        ("one", "qoder", "judge", 1),
-        ("one", "claude", "judge", 1),
+    assert [(job.sample.sampleid, job.test_agent.id, job.repetition) for job in jobs] == [
+        ("one", "qoder", 1),
+        ("one", "claude", 1),
     ]
     assert all(job.task_kind == "agent-judge-apk-smoke" for job in jobs)
 
@@ -45,19 +55,18 @@ def test_two_sample_smoke_matrix_contains_four_parallelizable_jobs() -> None:
     jobs = build_jobs(
         [sample("one"), sample("two")],
         [profile("qoder", "qodercn"), profile("claude")],
-        [profile("judge")],
         1,
         task_kind="agent-judge-apk-smoke",
     )
     assert len(jobs) == 4
     assert [
-        (job.sample.sampleid, job.test_agent.id, job.judge_agent.id)
+        (job.sample.sampleid, job.test_agent.id)
         for job in jobs
     ] == [
-        ("one", "qoder", "judge"),
-        ("one", "claude", "judge"),
-        ("two", "qoder", "judge"),
-        ("two", "claude", "judge"),
+        ("one", "qoder"),
+        ("one", "claude"),
+        ("two", "qoder"),
+        ("two", "claude"),
     ]
 
 
@@ -111,10 +120,10 @@ def test_formal_and_smoke_jobs_inject_direct_sample_inputs_and_templates(
         samples=(sample_spec,),
     )
 
-    formal = task_for_job(config, AgentJob(sample_spec, test, judge, 1))
+    formal = task_for_job(config, AgentJob(sample_spec, test, 1))
     smoke = task_for_job(
         config,
-        AgentJob(sample_spec, test, judge, 1, "agent-judge-apk-smoke"),
+        AgentJob(sample_spec, test, 1, "agent-judge-apk-smoke"),
     )
 
     for task in (formal, smoke):
@@ -141,3 +150,69 @@ def test_aggregate_exit_codes() -> None:
     assert aggregate_exit_code([result(11), result(11)]) == 11
     assert aggregate_exit_code([result(0), result(12)]) == 13
     assert aggregate_exit_code([result(0), result(20)]) == 20
+
+
+def test_judges_for_one_submission_run_serially_and_keep_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source_root = tmp_path / "runs" / "source"
+    source_root.mkdir(parents=True)
+    (source_root / "job.json").write_text(
+        json.dumps({"sampleid": "sample"}), encoding="utf-8"
+    )
+    task = SimpleNamespace()
+    monkeypatch.setattr(
+        "webviewbench.run.TaskManifest",
+        SimpleNamespace(load_private=lambda path: task),
+    )
+    calls: list[str] = []
+
+    class FakeOrchestrator:
+        settings = SimpleNamespace(state_root=tmp_path)
+
+        def create_judge_run(self, source, selected_task, slot, snapshot):
+            calls.append(f"create:{snapshot['id']}")
+            return f"run-{snapshot['id']}", 1
+
+        def grade_submission(self, run_id, source, selected_task, **kwargs):
+            calls.append(f"grade:{run_id}")
+            return {"classification_code": 0}
+
+    results = _judge_one_source(
+        FakeOrchestrator(),
+        {"id": "source", "batch_id": "batch"},
+        (profile("judge-a"), profile("judge-b")),
+        0,
+    )
+
+    assert calls == [
+        "create:judge-a",
+        "grade:run-judge-a",
+        "create:judge-b",
+        "grade:run-judge-b",
+    ]
+    assert [item.run_id for item in results] == ["run-judge-a", "run-judge-b"]
+
+
+def test_full_run_judges_successful_submissions_after_partial_test_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "webviewbench.run.run_test_batch",
+        lambda config, smoke=False: {
+            "batch_id": "batch",
+            "task_kind": "agent-judge",
+            "submitted": 1,
+            "failed": 1,
+        },
+    )
+
+    def judge(config, batch_id):
+        calls.append(batch_id)
+        return {"batch_id": batch_id, "judge_attempts": [], "failed": 0}
+
+    monkeypatch.setattr("webviewbench.run.run_judge_batch", judge)
+    report = run_full_batch(SimpleNamespace())
+    assert calls == ["batch"]
+    assert report["test"]["failed"] == 1

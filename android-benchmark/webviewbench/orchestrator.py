@@ -53,7 +53,16 @@ class Orchestrator:
         return self.decompiler.prepare(task)
 
     def create_run(
-        self, task: TaskManifest, slot: int, job_snapshot: dict | None = None
+        self,
+        task: TaskManifest,
+        slot: int,
+        job_snapshot: dict | None = None,
+        *,
+        run_kind: str = "test",
+        batch_id: str | None = None,
+        source_run_id: str | None = None,
+        profile_id: str | None = None,
+        attempt: int | None = None,
     ) -> tuple[str, str]:
         if not 0 <= slot < self.settings.max_concurrency:
             raise ValueError(f"slot must be in [0, {self.settings.max_concurrency})")
@@ -63,6 +72,9 @@ class Orchestrator:
         run_root.mkdir(parents=True)
         (run_root / "task.json").write_text(
             json.dumps(task.public_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        (run_root / "task-private.json").write_text(
+            json.dumps(task.private_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
         )
         if job_snapshot is not None:
             (run_root / "job.json").write_text(
@@ -74,8 +86,44 @@ class Orchestrator:
             slot,
             token,
             task.timeout_seconds,
+            run_kind=run_kind,
+            batch_id=batch_id,
+            source_run_id=source_run_id,
+            profile_id=profile_id,
+            attempt=attempt,
         )
         return run_id, token
+
+    def create_judge_run(
+        self,
+        source_run_id: str,
+        task: TaskManifest,
+        slot: int,
+        profile_snapshot: dict,
+    ) -> tuple[str, int]:
+        source = self.state.get_run(source_run_id)
+        if source.get("run_kind") != "test" or RunPhase(source["phase"]) is not RunPhase.SUBMITTED:
+            raise ValueError("Judge source must be a SUBMITTED Test run")
+        profile_id = str(profile_snapshot["id"])
+        attempt = self.state.next_attempt(source_run_id, profile_id)
+        snapshot = {
+            "batch_id": source["batch_id"],
+            "source_run_id": source_run_id,
+            "judge_agent": profile_snapshot,
+            "attempt": attempt,
+            "task_kind": task.grader,
+        }
+        run_id, _ = self.create_run(
+            task,
+            slot,
+            snapshot,
+            run_kind="judge",
+            batch_id=source["batch_id"],
+            source_run_id=source_run_id,
+            profile_id=profile_id,
+            attempt=attempt,
+        )
+        return run_id, attempt
 
     def start_practice(self, run_id: str, task: TaskManifest) -> DeviceRecord:
         with self._run_lock(run_id):
@@ -104,6 +152,22 @@ class Orchestrator:
             self.devices.revoke_agent_access(device)
             self.state.transition(run_id, RunPhase.FINAL)
             return device
+
+    def finish_test(self, run_id: str) -> dict:
+        """Turn transient FINAL into a durable submission and release PRACTICE."""
+        with self._run_lock(run_id):
+            run = self.state.get_run(run_id)
+            if RunPhase(run["phase"]) is not RunPhase.FINAL:
+                raise ValueError("only a FINAL Test run can be submitted")
+            self.services.freeze_submission_context(run_id)
+            self.services.cleanup(run_id)
+            if run["device"]:
+                device = self._device_from_run(run)
+                self.devices.destroy(device)
+                self.devices.remove_network(device.docker_network)
+                self.state.set_device(run_id, None)
+            self.state.transition(run_id, RunPhase.SUBMITTED)
+            return self.state.get_run(run_id)
 
     def install_certificate(self, run_id: str, domain: str) -> dict:
         with self._run_lock(run_id):
@@ -270,6 +334,116 @@ class Orchestrator:
                 self.devices.destroy(device)
                 self.devices.remove_network(device.docker_network)
                 self.state.set_device(run_id, None)
+
+    def grade_submission(
+        self,
+        judge_run_id: str,
+        source_run_id: str,
+        task: TaskManifest,
+        *,
+        judge_provider: str,
+        judge_model: str,
+        judge_reasoning_effort: str,
+        judge_timeout: int,
+        credentials: Path | None,
+        codex_auth: Path | None,
+    ) -> dict:
+        """Grade one frozen Test submission in an independent Judge run."""
+        with self._run_lock(judge_run_id):
+            judge_run = self.state.get_run(judge_run_id)
+            source = self.state.get_run(source_run_id)
+            if judge_run.get("run_kind") != "judge" or RunPhase(judge_run["phase"]) is not RunPhase.QUEUED:
+                raise ValueError("Judge run must be QUEUED")
+            if RunPhase(source["phase"]) is not RunPhase.SUBMITTED:
+                raise ValueError("source Test run is not SUBMITTED")
+            judge_root = self.settings.state_root / "runs" / judge_run_id
+            source_root = self.settings.state_root / "runs" / source_run_id
+            device = None
+            try:
+                context_path = source_root / "submission-context.json"
+                try:
+                    context = json.loads(context_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise ValueError(
+                        "source submission context is missing or invalid"
+                    ) from exc
+                manifest = self.services._validate_submission(
+                    source_root / "submission"
+                )
+                device = self._allocate_device(
+                    judge_run_id, int(judge_run["slot"]), task
+                )
+                self.state.set_device(judge_run_id, device.asdict())
+                self.services.start_proxy(judge_run_id, int(judge_run["slot"]))
+                for domain in context.get("domains", []):
+                    self.services.register_domain(judge_run_id, device, str(domain))
+                self.state.transition(judge_run_id, RunPhase.GRADING)
+                evidence = judge_root / "evidence"
+                evidence.mkdir(parents=True, exist_ok=True)
+                evidence.chmod(0o777)
+                self.devices.adb(device, "shell", "logcat", "-c")
+                self.agent_judge.prepare_judge_input(
+                    judge_root,
+                    task,
+                    self._rubric_for(task),
+                    source_run_root=source_root,
+                )
+                verdict_path = judge_root / "judge-output" / "verdict.json"
+                execution = self.agents.run_judge(
+                    judge_run_id,
+                    device,
+                    task,
+                    judge_provider,
+                    judge_model,
+                    judge_reasoning_effort,
+                    credentials,
+                    codex_auth,
+                    judge_timeout,
+                    route_container=lambda container: self.services.route_container(
+                        judge_run_id,
+                        container,
+                        device.docker_network,
+                        manifest.get("port"),
+                        "final-judge",
+                    ),
+                    submission_manifest=manifest,
+                    attempt=int(judge_run.get("attempt") or 1),
+                    submission_root=source_root / "submission",
+                )
+                start_execution = self._read_start_execution(evidence)
+                result = self.agent_judge.finalize(
+                    judge_run_id,
+                    task,
+                    verdict_path,
+                    start_execution,
+                    judge_provider,
+                    judge_model,
+                    judge_root / "result.json",
+                )
+                result.judge.update(
+                    {
+                        "exit_code": execution["exit_code"],
+                        "source_run_id": source_run_id,
+                        "attempt": judge_run.get("attempt"),
+                    }
+                )
+                (judge_root / "result.json").write_text(
+                    json.dumps(result.asdict(), indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                self.state.transition(judge_run_id, RunPhase.COMPLETED)
+                return result.asdict()
+            except Exception as exc:
+                current = RunPhase(self.state.get_run(judge_run_id)["phase"])
+                if RunPhase.FAILED in ALLOWED_TRANSITIONS[current]:
+                    self.state.transition(judge_run_id, RunPhase.FAILED, error=str(exc))
+                raise
+            finally:
+                self.services.cleanup(judge_run_id)
+                if device is not None:
+                    self.devices.destroy(device)
+                    self.devices.remove_network(device.docker_network)
+                    self.state.set_device(judge_run_id, None)
 
     def fail_and_cleanup(self, run_id: str, error: str) -> None:
         with self._run_lock(run_id):

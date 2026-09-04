@@ -15,4 +15,4 @@ python3 -m pip install --upgrade --target "$DEPS_DIR" \
 
 echo "Project dependencies ready: $DEPS_DIR"
 echo "Run: $ROOT_DIR/scripts/wvb prepare"
-echo "Then: copy benchmark.example.yaml and samples.example.csv, run scripts/wvb validate, then scripts/wvb run"
+echo "Then: copy benchmark.example.yaml and samples.example.csv; use scripts/wvb test, scripts/wvb judge --batch ID, or scripts/wvb run"

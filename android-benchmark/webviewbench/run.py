@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import fcntl
 import json
 import queue
 import sys
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Iterator
+from uuid import uuid4
 
 from .agent import AgentRunner
 from .config import (
@@ -22,7 +27,6 @@ from .orchestrator import Orchestrator
 from .prompts import load_prompt
 
 
-MAX_TEST_AGENT_SECONDS = 60 * 60
 APK_SMOKE_MARKER = "/data/local/tmp/webviewbench-apk-smoke.txt"
 
 
@@ -30,35 +34,56 @@ APK_SMOKE_MARKER = "/data/local/tmp/webviewbench-apk-smoke.txt"
 class AgentJob:
     sample: SampleSpec
     test_agent: AgentProfile
-    judge_agent: AgentProfile
     repetition: int
     task_kind: str = "agent-judge"
 
-    def snapshot(self) -> dict:
+    def snapshot(self, batch_id: str) -> dict:
         return {
+            "batch_id": batch_id,
             "sampleid": self.sample.sampleid,
             "apk": str(self.sample.apk),
             "metadata": str(self.sample.metadata),
             "preinstalled_avd": str(self.sample.preinstalled_avd),
-            "test_agent": self._profile_snapshot(self.test_agent),
-            "judge_agent": self._profile_snapshot(self.judge_agent),
+            "test_agent": profile_snapshot(self.test_agent),
             "repetition": self.repetition,
             "task_kind": self.task_kind,
         }
 
-    @staticmethod
-    def _profile_snapshot(profile: AgentProfile) -> dict:
-        return {
-            "id": profile.id,
-            "provider": profile.provider,
-            "model": profile.model,
-            "reasoning_effort": profile.reasoning_effort,
-            "timeout_seconds": profile.timeout_seconds,
-        }
+
+@dataclass
+class TestRunResult:
+    run_id: str
+    batch_id: str
+    sampleid: str
+    slot: int
+    test_agent: str
+    test_provider: str
+    test_model: str
+    repetition: int
+    agent_exit_code: int
+    submitted: bool
+    error: str | None = None
+
+
+@dataclass
+class JudgeRunResult:
+    run_id: str
+    batch_id: str
+    source_run_id: str
+    sampleid: str
+    slot: int
+    judge_agent: str
+    judge_provider: str
+    judge_model: str
+    attempt: int
+    grade: dict
+    error: str | None = None
 
 
 @dataclass
 class RunResult:
+    """Legacy full-run result shape kept for API compatibility."""
+
     run_id: str
     sampleid: str
     slot: int
@@ -74,10 +99,19 @@ class RunResult:
     error: str | None = None
 
 
+def profile_snapshot(profile: AgentProfile) -> dict:
+    return {
+        "id": profile.id,
+        "provider": profile.provider,
+        "model": profile.model,
+        "reasoning_effort": profile.reasoning_effort,
+        "timeout_seconds": profile.timeout_seconds,
+    }
+
+
 def build_jobs(
     samples: tuple[SampleSpec, ...] | list[SampleSpec],
     test_agents: tuple[AgentProfile, ...] | list[AgentProfile],
-    judge_agents: tuple[AgentProfile, ...] | list[AgentProfile],
     repetitions: int,
     *,
     task_kind: str = "agent-judge",
@@ -86,15 +120,12 @@ def build_jobs(
         raise ValueError("at least one sample is required")
     if not test_agents:
         raise ValueError("at least one test agent is required")
-    if not judge_agents:
-        raise ValueError("at least one judge agent is required")
     if repetitions < 1:
         raise ValueError("repetitions must be positive")
     return [
-        AgentJob(sample, test_agent, judge_agent, repetition, task_kind)
+        AgentJob(sample, test_agent, repetition, task_kind)
         for sample in samples
         for test_agent in test_agents
-        for judge_agent in judge_agents
         for repetition in range(1, repetitions + 1)
     ]
 
@@ -121,9 +152,43 @@ def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
     return task
 
 
-def _run_one(orchestrator: Orchestrator, config: BenchmarkConfig, job: AgentJob, slot: int) -> RunResult:
+def _validate_credentials(config: BenchmarkConfig, role: str) -> None:
+    profiles = config.test_agents if role == "test" else config.judge_agents
+    for profile in profiles:
+        if profile.provider == "claude" and not AgentRunner.has_claude_credentials(
+            profile.auth
+        ):
+            raise ValueError(
+                f"Claude-compatible credentials are missing for agent {profile.id}: "
+                f"{profile.auth}"
+            )
+
+
+def _validate_smoke_test(config: BenchmarkConfig) -> None:
+    if not config.samples:
+        raise ValueError("smoke config must contain at least one sample")
+    if len(config.test_agents) != 2:
+        raise ValueError("smoke config requires exactly two test agents")
+    if config.runtime.repetitions != 1:
+        raise ValueError("smoke config requires repetitions: 1")
+
+
+def _run_test_one(
+    orchestrator: Orchestrator,
+    config: BenchmarkConfig,
+    job: AgentJob,
+    batch_id: str,
+    slot: int,
+) -> TestRunResult:
     task = task_for_job(config, job)
-    run_id, token = orchestrator.create_run(task, slot, job.snapshot())
+    run_id, token = orchestrator.create_run(
+        task,
+        slot,
+        job.snapshot(batch_id),
+        run_kind="test",
+        batch_id=batch_id,
+        profile_id=job.test_agent.id,
+    )
     exit_code = 20
     try:
         practice = orchestrator.start_practice(run_id, task)
@@ -146,109 +211,126 @@ def _run_one(orchestrator: Orchestrator, config: BenchmarkConfig, job: AgentJob,
                 job.test_agent.auth if job.test_agent.provider == "codex" else None,
                 job.test_agent.timeout_seconds,
             )
-
-        run = orchestrator.state.get_run(run_id)
-        phase = RunPhase(run["phase"])
+        phase = RunPhase(orchestrator.state.get_run(run_id)["phase"])
         if phase is RunPhase.PRACTICE:
             raise RuntimeError("agent exited without requesting a FINAL device")
         if phase is not RunPhase.FINAL:
             raise RuntimeError(f"agent exited in unexpected phase {phase}")
-        grade = orchestrator.grade_final(
+        orchestrator.finish_test(run_id)
+        return TestRunResult(
             run_id,
-            task,
-            judge_provider=job.judge_agent.provider,
-            judge_model=job.judge_agent.model,
-            judge_reasoning_effort=job.judge_agent.reasoning_effort,
-            judge_timeout=job.judge_agent.timeout_seconds,
-            credentials=job.judge_agent.auth,
-            codex_auth=(
-                job.judge_agent.auth if job.judge_agent.provider == "codex" else None
-            ),
+            batch_id,
+            job.sample.sampleid,
+            slot,
+            job.test_agent.id,
+            job.test_agent.provider,
+            job.test_agent.model,
+            job.repetition,
+            exit_code,
+            True,
         )
-        return _result(job, run_id, slot, exit_code, grade)
     except Exception as exc:
         orchestrator.fail_and_cleanup(run_id, str(exc))
-        return _result(
-            job,
+        return TestRunResult(
             run_id,
+            batch_id,
+            job.sample.sampleid,
             slot,
+            job.test_agent.id,
+            job.test_agent.provider,
+            job.test_agent.model,
+            job.repetition,
             exit_code,
-            {"classification_code": 20, "error": str(exc)},
+            False,
             str(exc),
         )
 
 
-def _result(
-    job: AgentJob,
-    run_id: str,
-    slot: int,
-    exit_code: int,
-    grade: dict,
-    error: str | None = None,
-) -> RunResult:
-    return RunResult(
-        run_id=run_id,
-        sampleid=job.sample.sampleid,
-        slot=slot,
-        test_agent=job.test_agent.id,
-        test_provider=job.test_agent.provider,
-        test_model=job.test_agent.model,
-        judge_agent=job.judge_agent.id,
-        judge_provider=job.judge_agent.provider,
-        judge_model=job.judge_agent.model,
-        repetition=job.repetition,
-        agent_exit_code=exit_code,
-        grade=grade,
-        error=error,
+def _batch_config_snapshot(config: BenchmarkConfig, task_kind: str) -> dict:
+    return {
+        "version": 1,
+        "task_kind": task_kind,
+        "source_config": str(config.path),
+        "samples": [sample.sampleid for sample in config.samples],
+        "test_agents": [profile_snapshot(item) for item in config.test_agents],
+        "repetitions": config.runtime.repetitions,
+    }
+
+
+def _write_batch_manifest(settings, batch: dict, results: list[TestRunResult]) -> None:
+    root = settings.state_root / "batches" / str(batch["id"])
+    root.mkdir(parents=True, exist_ok=True)
+    value = {
+        "version": 1,
+        "batch_id": batch["id"],
+        "task_kind": batch["task_kind"],
+        "created_at": batch["created_at"],
+        "config": batch["config"],
+        "test_runs": [asdict(item) for item in results],
+        "submitted": sum(item.submitted for item in results),
+        "failed": sum(not item.submitted for item in results),
+    }
+    temporary = root / "batch.json.tmp"
+    temporary.write_text(
+        json.dumps(value, indent=2, ensure_ascii=False), encoding="utf-8"
     )
+    temporary.replace(root / "batch.json")
 
 
-def _validate_agent_credentials(config: BenchmarkConfig) -> None:
-    for profile in (*config.test_agents, *config.judge_agents):
-        if profile.provider == "claude" and not AgentRunner.has_claude_credentials(
-            profile.auth
-        ):
-            raise ValueError(
-                f"Claude-compatible credentials are missing for agent {profile.id}: "
-                f"{profile.auth}"
-            )
+def _append_judge_manifest(
+    state_root: Path, batch_id: str, attempts: list[JudgeRunResult]
+) -> None:
+    path = state_root / "batches" / batch_id / "batch.json"
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value.setdefault("judge_invocations", []).append(
+        {
+            "created_at": datetime.now(UTC).isoformat(),
+            "judge_runs": [item.run_id for item in attempts if item.run_id],
+            "completed": sum(item.error is None for item in attempts),
+            "failed": sum(item.error is not None for item in attempts),
+        }
+    )
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(
+        json.dumps(value, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    temporary.replace(path)
 
 
-def run_benchmark(config: BenchmarkConfig, *, smoke: bool = False) -> list[RunResult]:
+def run_test_batch(config: BenchmarkConfig, *, smoke: bool = False) -> dict:
     if smoke:
-        if not config.samples:
-            raise ValueError("smoke config must contain at least one sample")
-        if len(config.test_agents) != 2 or len(config.judge_agents) != 1:
-            raise ValueError("smoke config requires exactly two test agents and one judge agent")
-        if config.runtime.repetitions != 1:
-            raise ValueError("smoke config requires repetitions: 1")
-    _validate_agent_credentials(config)
-    settings = config.settings()
+        _validate_smoke_test(config)
+    _validate_credentials(config, "test")
+    settings = config.settings(require_jadx=True)
     orchestrator = Orchestrator(settings)
     task_kind = "agent-judge-apk-smoke" if smoke else "agent-judge"
     jobs = build_jobs(
         config.samples,
         config.test_agents,
-        config.judge_agents,
         config.runtime.repetitions,
         task_kind=task_kind,
     )
-
     prepared: set[str] = set()
     for job in jobs:
-        if job.sample.sampleid in prepared:
-            continue
-        orchestrator.prepare_decompile(task_for_job(config, job))
-        prepared.add(job.sample.sampleid)
+        if job.sample.sampleid not in prepared:
+            orchestrator.prepare_decompile(task_for_job(config, job))
+            prepared.add(job.sample.sampleid)
 
+    batch_id = uuid4().hex
+    batch = orchestrator.state.create_batch(
+        batch_id,
+        task_kind,
+        _batch_config_snapshot(config, task_kind),
+    )
+    _write_batch_manifest(settings, batch, [])
     slots: queue.Queue[int] = queue.Queue()
     for slot in range(config.runtime.parallel):
         slots.put(slot)
 
-    def execute(job: AgentJob) -> RunResult:
+    def execute(job: AgentJob) -> TestRunResult:
         slot = slots.get()
         try:
-            return _run_one(orchestrator, config, job, slot)
+            return _run_test_one(orchestrator, config, job, batch_id, slot)
         finally:
             slots.put(slot)
 
@@ -256,12 +338,180 @@ def run_benchmark(config: BenchmarkConfig, *, smoke: bool = False) -> list[RunRe
         max_workers=config.runtime.parallel
     ) as pool:
         futures = [pool.submit(execute, job) for job in jobs]
-        return [future.result() for future in futures]
+        results = [future.result() for future in futures]
+    _write_batch_manifest(settings, batch, results)
+    return {
+        "batch_id": batch_id,
+        "task_kind": task_kind,
+        "test_runs": [asdict(item) for item in results],
+        "submitted": sum(item.submitted for item in results),
+        "failed": sum(not item.submitted for item in results),
+    }
 
 
-def aggregate_exit_code(results: list[RunResult]) -> int:
+@contextmanager
+def _batch_lock(state_root: Path, batch_id: str) -> Iterator[None]:
+    root = state_root / "batches" / batch_id
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "judge.lock").open("a+") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(f"batch is already being judged: {batch_id}") from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _judge_one_source(
+    orchestrator: Orchestrator,
+    source: dict,
+    profiles: tuple[AgentProfile, ...],
+    slot: int,
+) -> list[JudgeRunResult]:
+    source_run_id = str(source["id"])
+    source_root = orchestrator.settings.state_root / "runs" / source_run_id
+    task = TaskManifest.load_private(source_root / "task-private.json")
+    job = json.loads((source_root / "job.json").read_text(encoding="utf-8"))
+    results: list[JudgeRunResult] = []
+    for profile in profiles:
+        judge_run_id = ""
+        attempt = 0
+        try:
+            judge_run_id, attempt = orchestrator.create_judge_run(
+                source_run_id,
+                task,
+                slot,
+                profile_snapshot(profile),
+            )
+            grade = orchestrator.grade_submission(
+                judge_run_id,
+                source_run_id,
+                task,
+                judge_provider=profile.provider,
+                judge_model=profile.model,
+                judge_reasoning_effort=profile.reasoning_effort,
+                judge_timeout=profile.timeout_seconds,
+                credentials=profile.auth,
+                codex_auth=profile.auth if profile.provider == "codex" else None,
+            )
+            results.append(
+                JudgeRunResult(
+                    judge_run_id,
+                    str(source["batch_id"]),
+                    source_run_id,
+                    str(job["sampleid"]),
+                    slot,
+                    profile.id,
+                    profile.provider,
+                    profile.model,
+                    attempt,
+                    grade,
+                )
+            )
+        except Exception as exc:
+            results.append(
+                JudgeRunResult(
+                    judge_run_id,
+                    str(source["batch_id"]),
+                    source_run_id,
+                    str(job["sampleid"]),
+                    slot,
+                    profile.id,
+                    profile.provider,
+                    profile.model,
+                    attempt,
+                    {"classification_code": 20, "error": str(exc)},
+                    str(exc),
+                )
+            )
+    return results
+
+
+def run_judge_batch(config: BenchmarkConfig, batch_id: str) -> dict:
+    _validate_credentials(config, "judge")
+    settings = config.settings(require_jadx=False)
+    orchestrator = Orchestrator(settings)
+    try:
+        batch = orchestrator.state.get_batch(batch_id)
+    except KeyError as exc:
+        raise ValueError(f"batch not found in {settings.state_root}: {batch_id}") from exc
+    if (
+        batch["task_kind"] == "agent-judge-apk-smoke"
+        and len(config.judge_agents) != 1
+    ):
+        raise ValueError("smoke Judge requires exactly one judge agent")
+
+    with _batch_lock(settings.state_root, batch_id):
+        sources = [
+            item
+            for item in orchestrator.state.batch_runs(batch_id, "test")
+            if RunPhase(item["phase"]) is RunPhase.SUBMITTED
+        ]
+        if not sources:
+            raise ValueError(f"batch has no SUBMITTED Test runs: {batch_id}")
+        slots: queue.Queue[int] = queue.Queue()
+        for slot in range(config.runtime.parallel):
+            slots.put(slot)
+
+        def execute(source: dict) -> list[JudgeRunResult]:
+            slot = slots.get()
+            try:
+                return _judge_one_source(
+                    orchestrator, source, config.judge_agents, slot
+                )
+            finally:
+                slots.put(slot)
+
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=config.runtime.parallel
+        ) as pool:
+            futures = [pool.submit(execute, source) for source in sources]
+            grouped = [future.result() for future in futures]
+        attempts = [item for group in grouped for item in group]
+        _append_judge_manifest(settings.state_root, batch_id, attempts)
+    return {
+        "batch_id": batch_id,
+        "task_kind": batch["task_kind"],
+        "source_submissions": len(sources),
+        "judge_attempts": [asdict(item) for item in attempts],
+        "completed": sum(item.error is None for item in attempts),
+        "failed": sum(item.error is not None for item in attempts),
+    }
+
+
+def run_full_batch(config: BenchmarkConfig, *, smoke: bool = False) -> dict:
+    test_report = run_test_batch(config, smoke=smoke)
+    if test_report["submitted"]:
+        judge_report = run_judge_batch(config, str(test_report["batch_id"]))
+    else:
+        judge_report = {
+            "batch_id": test_report["batch_id"],
+            "task_kind": test_report["task_kind"],
+            "source_submissions": 0,
+            "judge_attempts": [],
+            "completed": 0,
+            "failed": 0,
+        }
+    return {
+        "batch_id": test_report["batch_id"],
+        "task_kind": test_report["task_kind"],
+        "test": test_report,
+        "judge": judge_report,
+    }
+
+
+def run_benchmark(config: BenchmarkConfig, *, smoke: bool = False) -> dict:
+    """Compatibility wrapper for the original full benchmark function."""
+    return run_full_batch(config, smoke=smoke)
+
+
+def aggregate_exit_code(results: list[JudgeRunResult] | list[RunResult]) -> int:
     codes = [
-        int(item.grade.get("classification_code", 0 if item.grade.get("passed") else 20))
+        int(item.grade.get("classification_code", 0))
+        if item.error is None
+        else 20
         for item in results
     ]
     if not codes or 20 in codes:
@@ -270,21 +520,55 @@ def aggregate_exit_code(results: list[RunResult]) -> int:
     return unique.pop() if len(unique) == 1 else 13
 
 
+def _report_exit_code(report: dict) -> int:
+    if "test" in report:
+        if int(report["test"]["failed"]):
+            return 20
+        report = report["judge"]
+    if "judge_attempts" in report:
+        attempts = [JudgeRunResult(**item) for item in report["judge_attempts"]]
+        return aggregate_exit_code(attempts)
+    return 20 if int(report.get("failed", 0)) else 0
+
+
 def _config_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", type=Path)
 
 
-def _load_for(command: str, path: Path | None) -> BenchmarkConfig:
-    default = DEFAULT_SMOKE_CONFIG if command == "smoke" else DEFAULT_CONFIG
-    return BenchmarkConfig.load(path or default)
+def _load_config(args, stage: str) -> BenchmarkConfig:
+    smoke = bool(getattr(args, "smoke", False) or args.command == "smoke")
+    default = DEFAULT_SMOKE_CONFIG if smoke else DEFAULT_CONFIG
+    return BenchmarkConfig.load(args.config or default, stage=stage)
 
 
 def main(raw_args: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Android WebView benchmark runner")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    run_parser = subparsers.add_parser(
+        "run", help="run Test then Judge for one batch"
+    )
+    _config_argument(run_parser)
+    run_parser.add_argument("--smoke", action="store_true")
+
+    test_parser = subparsers.add_parser(
+        "test", help="run Test and persist submissions"
+    )
+    _config_argument(test_parser)
+    test_parser.add_argument("--smoke", action="store_true")
+
+    judge_parser = subparsers.add_parser(
+        "judge", help="Judge a persisted Test batch"
+    )
+    _config_argument(judge_parser)
+    judge_parser.add_argument("--batch", required=True)
+
+    smoke_parser = subparsers.add_parser(
+        "smoke", help="compatibility full APK smoke"
+    )
+    _config_argument(smoke_parser)
+
     for command, help_text in (
-        ("run", "run the configured sample/test/judge Cartesian product"),
-        ("smoke", "run the configured harmless APK smoke matrix"),
         ("validate", "validate configuration, credentials and sample paths"),
         ("decompile", "prepare decompilation inputs for every configured sample"),
         ("prepare", "create the project-local clean base AVD"),
@@ -293,11 +577,16 @@ def main(raw_args: list[str] | None = None) -> None:
         _config_argument(child)
 
     args = parser.parse_args(raw_args)
-    config = _load_for(args.command, args.config)
-    settings = config.settings()
+    stage = (
+        "judge"
+        if args.command == "judge"
+        else ("test" if args.command in {"test", "decompile", "prepare"} else "all")
+    )
+    config = _load_config(args, stage)
 
     if args.command == "validate":
-        _validate_agent_credentials(config)
+        _validate_credentials(config, "test")
+        _validate_credentials(config, "judge")
         print(
             json.dumps(
                 {
@@ -306,10 +595,13 @@ def main(raw_args: list[str] | None = None) -> None:
                     "test_agents": len(config.test_agents),
                     "judge_agents": len(config.judge_agents),
                     "repetitions": config.runtime.repetitions,
-                    "jobs": len(config.samples)
+                    "test_jobs": len(config.samples)
                     * len(config.test_agents)
-                    * len(config.judge_agents)
                     * config.runtime.repetitions,
+                    "judge_jobs_per_test_batch": len(config.samples)
+                    * len(config.test_agents)
+                    * config.runtime.repetitions
+                    * len(config.judge_agents),
                 },
                 indent=2,
                 ensure_ascii=False,
@@ -317,21 +609,31 @@ def main(raw_args: list[str] | None = None) -> None:
         )
         return
 
-    orchestrator = Orchestrator(settings)
     if args.command == "prepare":
+        orchestrator = Orchestrator(config.settings(require_jadx=False))
         orchestrator.devices.prepare_base()
         print(f"Base AVD ready: {orchestrator.devices.base_home}")
         return
     if args.command == "decompile":
+        orchestrator = Orchestrator(config.settings(require_jadx=True))
         for sample in config.samples:
-            job = AgentJob(sample, config.test_agents[0], config.judge_agents[0], 1)
+            job = AgentJob(sample, config.test_agents[0], 1)
             output = orchestrator.prepare_decompile(task_for_job(config, job))
             print(f"Decompile input ready: {sample.sampleid} -> {output}")
         return
 
-    results = run_benchmark(config, smoke=args.command == "smoke")
-    print(json.dumps([result.__dict__ for result in results], indent=2, ensure_ascii=False))
-    code = aggregate_exit_code(results)
+    if args.command == "test":
+        report = run_test_batch(config, smoke=args.smoke)
+    elif args.command == "judge":
+        report = run_judge_batch(config, args.batch)
+    else:
+        report = run_full_batch(
+            config,
+            smoke=args.command == "smoke"
+            or bool(getattr(args, "smoke", False)),
+        )
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    code = _report_exit_code(report)
     if code:
         raise SystemExit(code)
 

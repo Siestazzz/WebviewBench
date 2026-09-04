@@ -14,15 +14,17 @@ class RunPhase(StrEnum):
     QUEUED = "QUEUED"
     PRACTICE = "PRACTICE"
     FINAL = "FINAL"
+    SUBMITTED = "SUBMITTED"
     GRADING = "GRADING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
 
 
 ALLOWED_TRANSITIONS: dict[RunPhase, set[RunPhase]] = {
-    RunPhase.QUEUED: {RunPhase.PRACTICE, RunPhase.FAILED},
+    RunPhase.QUEUED: {RunPhase.PRACTICE, RunPhase.GRADING, RunPhase.FAILED},
     RunPhase.PRACTICE: {RunPhase.FINAL, RunPhase.FAILED},
-    RunPhase.FINAL: {RunPhase.GRADING, RunPhase.FAILED},
+    RunPhase.FINAL: {RunPhase.SUBMITTED, RunPhase.GRADING, RunPhase.FAILED},
+    RunPhase.SUBMITTED: set(),
     RunPhase.GRADING: {RunPhase.COMPLETED, RunPhase.FAILED},
     RunPhase.COMPLETED: set(),
     RunPhase.FAILED: set(),
@@ -222,6 +224,26 @@ class TaskManifest:
         result.pop("metadata", None)
         result.pop("preinstalled_avd", None)
         return result
+
+    def private_dict(self) -> dict[str, Any]:
+        """Serialize the complete host-only task needed by a delayed Judge."""
+        result = asdict(self)
+        for name in ("apk", "decompile_dir", "analysis_apk", "metadata", "preinstalled_avd"):
+            value = result[name]
+            result[name] = str(value) if value is not None else None
+        return result
+
+    @classmethod
+    def load_private(cls, path: Path) -> "TaskManifest":
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"private task snapshot must be an object: {path}")
+        for name in ("apk", "decompile_dir", "analysis_apk", "metadata", "preinstalled_avd"):
+            if raw.get(name) is not None:
+                raw[name] = Path(str(raw[name]))
+        task = cls(**raw)
+        task.validate()
+        return task
 
     @property
     def uses_agent_judge(self) -> bool:

@@ -292,7 +292,7 @@ seq   ts              source   kind          name                 说明
 
 已在真实老 run（`agent-docker/runs/20260726-185458-...`，`projects/` 可读）验收：438 事件，完整度 full，含 16 reasoning + 15 assistant_message + 62 tool_call（带 exit_code 与 stdout 全文）+ 61 tool_result。**关键事实**：`segments` 的 `tool_call_id` 与 `projects/` 的 `tool_use.id` 完全一致（62/62），故可干净合并。
 
-**修订（2026-08-16，自检加固）**：存储语义定为「幂等重建」（源未变 skip、源变了整体重建，不残留旧事件）；修 4 个正确性 bug（codex `tool_call` 状态卡 `in_progress`、`_dedupe` 误合并不同事件、qodercn partial 缺 `exit_code`、`projects/` 元数据行 `session_id=""`）+ 若干润色（CLI 友好报错、时间戳按实际时间排序、`_synthesize_ts` 只在真正合成时推进等）。测试 13 → 20。详见 `TRACE-MODULE-STATUS.md` §八。
+**修订（2026-08-16，自检加固）**：存储语义定为「幂等重建」（源未变 skip、源变了整体重建，不残留旧事件）；修 4 个正确性 bug（codex `tool_call` 状态卡 `in_progress`、`_dedupe` 误合并不同事件、qodercn partial 缺 `exit_code`、`projects/` 元数据行 `session_id=""`）+ 若干润色（CLI 友好报错、时间戳按实际时间排序、`_synthesize_ts` 只在真正合成时推进等）。测试 13 → 20。
 
 ---
 

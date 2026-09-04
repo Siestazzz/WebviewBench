@@ -108,6 +108,7 @@ class BenchmarkConfig:
         *,
         project_root: Path = PROJECT_ROOT,
         validate_samples: bool = True,
+        stage: Literal["all", "test", "judge"] = "all",
     ) -> "BenchmarkConfig":
         config_path = _project_path(path or (project_root / "benchmark.yaml"), project_root)
         try:
@@ -143,12 +144,21 @@ class BenchmarkConfig:
             for profile in document.judge_agents
         )
         cls._validate_unique_profiles(test_agents, judge_agents)
-        for profile in (*test_agents, *judge_agents):
+        profiles_to_validate = (
+            (*test_agents, *judge_agents)
+            if stage == "all"
+            else (test_agents if stage == "test" else judge_agents)
+        )
+        for profile in profiles_to_validate:
             if not profile.auth.is_file():
                 raise FileNotFoundError(f"agent auth file not found for {profile.id}: {profile.auth}")
 
         samples_path = _project_path(document.samples, project_root)
-        samples = cls._load_samples(samples_path, project_root, validate_samples)
+        samples = (
+            ()
+            if stage == "judge"
+            else cls._load_samples(samples_path, project_root, validate_samples)
+        )
         return cls(
             path=config_path,
             project_root=project_root.resolve(),
@@ -230,8 +240,8 @@ class BenchmarkConfig:
             samples.append(sample)
         return tuple(samples)
 
-    def settings(self) -> "Settings":
-        return Settings.from_config(self)
+    def settings(self, *, require_jadx: bool = True) -> "Settings":
+        return Settings.from_config(self, require_jadx=require_jadx)
 
 
 @dataclass(frozen=True)
@@ -267,7 +277,9 @@ class Settings:
         return self.state_root / "runs.sqlite3"
 
     @classmethod
-    def from_config(cls, config: BenchmarkConfig) -> "Settings":
+    def from_config(
+        cls, config: BenchmarkConfig, *, require_jadx: bool = True
+    ) -> "Settings":
         runtime = config.runtime
         settings = cls(
             project_root=config.project_root,
@@ -283,7 +295,7 @@ class Settings:
             judge_image=runtime.judge_agent_image,
             service_proxy_port_base=runtime.service_proxy_port_base,
         )
-        settings.validate()
+        settings.validate(require_jadx=require_jadx)
         settings.state_root.mkdir(parents=True, exist_ok=True)
         return settings
 
@@ -295,11 +307,11 @@ class Settings:
     ) -> "Settings":
         return BenchmarkConfig.load(config_path, project_root=project_root).settings()
 
-    def validate(self) -> None:
+    def validate(self, *, require_jadx: bool = True) -> None:
         if self.emulator_port_base % 2:
             raise ValueError("runtime.emulator_port_base must be even")
         for required in (self.adb, self.emulator, self.avdmanager):
             if not required.is_file():
                 raise FileNotFoundError(f"Android SDK tool not found: {required}")
-        if self.jadx_path is None or not self.jadx_path.is_file():
+        if require_jadx and (self.jadx_path is None or not self.jadx_path.is_file()):
             raise FileNotFoundError(f"JADX executable not found: {self.jadx_path}")

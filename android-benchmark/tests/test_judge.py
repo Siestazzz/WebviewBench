@@ -100,6 +100,17 @@ def test_host_derives_full_result_from_judge_verdict(tmp_path: Path) -> None:
     assert "score" not in serialized
 
 
+def test_private_task_snapshot_round_trips_hidden_host_paths(tmp_path: Path) -> None:
+    task = make_task(tmp_path)
+    path = tmp_path / "task-private.json"
+    path.write_text(json.dumps(task.private_dict()), encoding="utf-8")
+
+    restored = TaskManifest.load_private(path)
+    assert restored.analysis_apk == task.analysis_apk
+    assert restored.metadata == task.metadata
+    assert restored.prompt == task.prompt
+
+
 def test_apk_smoke_judge_input_contains_only_sanitized_metadata(tmp_path: Path) -> None:
     source = make_task(tmp_path)
     avd = tmp_path / "sample.avd"

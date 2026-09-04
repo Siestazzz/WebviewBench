@@ -9,8 +9,8 @@ from webviewbench.models import ALLOWED_TRANSITIONS, RunPhase, TaskManifest, cla
 
 def test_final_is_irreversible() -> None:
     assert RunPhase.PRACTICE not in ALLOWED_TRANSITIONS[RunPhase.FINAL]
-    assert RunPhase.GRADING in ALLOWED_TRANSITIONS[RunPhase.FINAL]
-    assert not hasattr(RunPhase, "SUBMITTED")
+    assert RunPhase.SUBMITTED in ALLOWED_TRANSITIONS[RunPhase.FINAL]
+    assert not ALLOWED_TRANSITIONS[RunPhase.SUBMITTED]
 
 
 def test_file_grader_path_is_restricted() -> None:

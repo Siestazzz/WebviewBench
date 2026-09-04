@@ -233,6 +233,7 @@ class AgentRunner:
         route_container: Callable[[object], object],
         submission_manifest: dict,
         attempt: int = 1,
+        submission_root: Path | None = None,
     ) -> dict:
         if provider not in {"claude", "codex", "qodercn"}:
             raise ValueError(f"unsupported judge provider: {provider}")
@@ -265,7 +266,9 @@ class AgentRunner:
             "HOME": "/state/home",
         }
         volumes = {
-            str(run_root / "submission"): {"bind": "/workspace/submission", "mode": "ro"},
+            str(submission_root or (run_root / "submission")): {
+                "bind": "/workspace/submission", "mode": "ro"
+            },
             str(evidence): {"bind": "/evidence", "mode": "rw"},
             str(logs): {"bind": "/logs", "mode": "rw"},
             str(judge_output): {"bind": "/judge-output", "mode": "rw"},

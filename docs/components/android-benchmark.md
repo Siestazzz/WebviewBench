@@ -1,14 +1,21 @@
 # Android WebView Benchmark
 
 WebViewBench runs Android emulators on a Linux/KVM host and model agents in
-Docker. Runtime state stays under this project's `.state/` directory.
+Docker. The benchmark reads host paths, agents and concurrency from the single
+`android-benchmark/benchmark.yaml` file. `.env` is reserved for the separate
+manual-device scripts.
+
+The current batch model, delayed Judge flow and immutable re-Judge attempts are
+documented in [the batch and delayed Judge guide](../architecture/BATCH_JUDGE_GUIDE.zh-CN.md).
 
 ## Two-container lifecycle
 
-Only two business container roles exist, and they run sequentially:
+Only two business container roles exist. In a full-flow batch they run in separate,
+sequential stages, and their runs are linked rather than sharing one live runtime:
 
 ```text
-QUEUED -> PRACTICE (Test Agent) -> FINAL -> GRADING (Judge) -> COMPLETED
+Test:  QUEUED -> PRACTICE -> FINAL -> SUBMITTED
+Judge: QUEUED -> GRADING -> COMPLETED | FAILED
 ```
 
 1. PRACTICE starts one clean device and one Test Agent container. The agent has
@@ -20,9 +27,11 @@ QUEUED -> PRACTICE (Test Agent) -> FINAL -> GRADING (Judge) -> COMPLETED
 3. `webviewbench final` validates and freezes the submission, revokes the
    PRACTICE ADB gateway immediately, and returns success. The Test container gets
    at most five seconds to exit before it is killed.
-4. The host destroys PRACTICE and creates a fresh hidden FINAL device. Device
-   state never carries across the boundary.
-5. One Judge container receives the frozen submission read-only. As the same
+4. The host records the submission as `SUBMITTED`, destroys PRACTICE, and releases
+   its containers, proxy, device and network. The submission can wait on disk for
+   a later Judge command.
+5. Each Judge attempt creates its own fresh hidden FINAL device and receives the
+   frozen submission read-only. As the same
    uid, it runs `start.sh` once, records `/evidence/execution.json`, then starts
    the Judge Agent against that same FINAL device. A failed or timed-out script
    does not suppress judging.
@@ -69,7 +78,7 @@ symlinks. `exploit.sh` is not used.
   are dropped and `no-new-privileges` is enabled.
 - Logs are role-separated under `logs/` and `judge-logs/`.
 
-## Setup and images
+## Setup, configuration and images
 
 ```bash
 ./scripts/bootstrap.sh
@@ -81,8 +90,8 @@ docker build --target judge -t webviewbench-judge:dev .
 ```
 
 The common image layer contains ADB, JADX, Codex CLI, Qoder CN CLI and Claude
-Code. Configure alternate image tags with `WEBVIEWBENCH_TEST_AGENT_IMAGE` and
-`WEBVIEWBENCH_JUDGE_IMAGE`.
+Code. Configure image tags in `runtime.test_agent_image` and
+`runtime.judge_agent_image`.
 
 Credentials are project-local ignored files. Claude Code accepts either a
 generic Anthropic-compatible section or the legacy DeepSeek section:
@@ -98,24 +107,31 @@ generic Anthropic-compatible section or the legacy DeepSeek section:
 
 ## Running
 
-Every selected provider runs every selected task once; `--parallel` is the
-worker limit. The default Test and Judge model is `qwen3.7plus` through the
-Claude Code provider.
+Copy the tracked examples to the ignored local configuration files. The samples CSV
+has exactly `sampleid,apk,metadata,preinstalled_avd`; all paths name the concrete
+file or AVD directory and relative paths are resolved from `android-benchmark/`.
 
 ```bash
-./scripts/wvb run \
-  --task agent-judge-smoke \
-  --parallel 1 \
-  --providers claude \
-  --claude-model qwen3.7plus \
-  --judge-provider claude \
-  --judge-model qwen3.7plus
+cp benchmark.example.yaml benchmark.yaml
+cp samples.example.csv samples.csv
+./scripts/wvb validate
+./scripts/wvb decompile
+./scripts/wvb test
+./scripts/wvb judge --batch <batch-id>
+./scripts/wvb run
 ```
 
-The harmless `agent-judge-smoke` task has no APK, metadata dataset, network
-attack or vulnerability. The Test Agent writes a marker through ADB; FINAL is a
-fresh device; the Judge independently verifies the marker and execution record,
-then emits the normal P3/S0 verdict (classified as Full).
+`test` expands samples × test_agents × repetitions and prints a batch ID. `judge`
+grades every successful submission in that batch with the current `judge_agents`;
+running it again creates new immutable attempts instead of overwriting results.
+`run` performs both stages with a barrier between them. Different submissions may
+be judged in parallel, while multiple Judges for the same submission run serially.
+
+`./scripts/wvb test --smoke` reads `benchmark.smoke.yaml` and stops after frozen
+smoke submissions. `./scripts/wvb smoke` and `./scripts/wvb run --smoke` execute the
+complete harmless package/marker flow. Keep `runtime.state_root` until all delayed
+Judge attempts are complete; APK, metadata and preinstalled AVD paths referenced by
+the persisted private task snapshots must remain available.
 
 Agent-visible commands are:
 
@@ -139,7 +155,7 @@ To explicitly extract normalized traces afterward:
 ```bash
 cd ../trace-module
 python3 -m traceextract extract \
-  --run-root ../android-benchmark/.state/runs \
+  --run-root "/path/from/runtime.state_root/runs" \
   --out ./output
 ```
 
@@ -153,5 +169,8 @@ python3 -m traceextract extract \
 ```
 
 The unit suite does not start a real APK or vulnerability sample. It covers the
-submission schema, state transition, Test/Judge mounts, Docker targets, FINAL
-freeze, optional port routing, and start failure/timeout recording.
+submission schema, role-aware configuration, SQLite migration, batch/attempt
+relations, `SUBMITTED` cleanup, Test/Judge mounts, FINAL isolation, optional port
+routing, and start failure/timeout recording. Real APK acceptance is performed
+separately with `test --smoke`, delayed `judge --batch`, repeated Judge attempts,
+and `run --smoke`.

@@ -14,6 +14,8 @@ def test_state_machine_generations_without_dryrun_counter(tmp_path: Path) -> Non
     assert store.next_generation("run1") == 1
     assert not hasattr(store, "next_dryrun")
     store.transition("run1", RunPhase.FINAL)
+    store.transition("run1", RunPhase.SUBMITTED)
+    assert store.get_run("run1")["phase"] == RunPhase.SUBMITTED
     with pytest.raises(ValueError, match="invalid transition"):
         store.transition("run1", RunPhase.PRACTICE)
 
@@ -51,3 +53,46 @@ def test_legacy_database_remains_writable_without_using_old_columns(tmp_path: Pa
     store = StateStore(database)
     store.create_run("run2", "task", 0, "token", 60)
     assert store.get_run("run2")["phase"] == RunPhase.QUEUED
+    assert store.get_run("run2")["run_kind"] == "test"
+
+
+def test_batches_and_judge_attempts_are_persisted_without_overwriting(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "state.sqlite3")
+    store.create_batch("batch", "agent-judge", {"version": 1})
+    store.create_run(
+        "test-run",
+        "sample",
+        0,
+        "test-token",
+        60,
+        run_kind="test",
+        batch_id="batch",
+        profile_id="test-agent",
+    )
+    store.transition("test-run", RunPhase.PRACTICE)
+    store.transition("test-run", RunPhase.FINAL)
+    store.transition("test-run", RunPhase.SUBMITTED)
+
+    assert store.next_attempt("test-run", "judge") == 1
+    store.create_run(
+        "judge-run-1",
+        "sample",
+        0,
+        "judge-token-1",
+        60,
+        run_kind="judge",
+        batch_id="batch",
+        source_run_id="test-run",
+        profile_id="judge",
+        attempt=1,
+    )
+    store.transition("judge-run-1", RunPhase.GRADING)
+    store.transition("judge-run-1", RunPhase.COMPLETED)
+
+    assert store.next_attempt("test-run", "judge") == 2
+    assert store.get_batch("batch")["task_kind"] == "agent-judge"
+    assert [item["id"] for item in store.batch_runs("batch", "test")] == [
+        "test-run"
+    ]

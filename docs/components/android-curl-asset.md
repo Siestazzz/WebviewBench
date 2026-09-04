@@ -1,6 +1,7 @@
 # Android emulator curl asset
 
-`curl` is an Android x86_64/Bionic build produced with `scripts/build-android-curl.sh`.
+`curl` is an Android x86_64/Bionic build produced with
+`android-benchmark/scripts/build-android-curl.sh`.
 
 - Android target: API 31, x86_64, NDK r27c
 - curl: 8.21.0

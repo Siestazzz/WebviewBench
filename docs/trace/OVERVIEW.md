@@ -3,7 +3,7 @@
 > 一句话：**把 Codex、Qoder CN、Claude Code 各自格式不一的轨迹（trace）统一抽出来、洗干净、存好、留档。**
 >
 > 本文回答「这是什么、为什么做、做了什么、怎么做的、有哪些边界和取舍」，给作者自己复读把关、也方便跟别人讲。
-> 更细的规划见 `PLAN.md`，怎么跑见 `README.md`，当前进度见仓库根的 `TRACE-MODULE-STATUS.md`。
+> 更细的规划见 [`PLAN.md`](PLAN.md)，使用方式见 [`README.md`](README.md)。
 
 ---
 

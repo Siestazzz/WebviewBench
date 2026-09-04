@@ -33,8 +33,7 @@ class RunServiceManager:
         runtime = self._runtime(run_id)
         runtime.mkdir(parents=True, exist_ok=True)
         route = runtime / "route.json"
-        if not route.exists():
-            self._write_route(run_id, {"domains": {}, "backend": None})
+        self._write_route(run_id, {"domains": {}, "backend": None})
         log = (runtime / "proxy-console.log").open("wb")
         process = subprocess.Popen(
             [
@@ -195,6 +194,15 @@ class RunServiceManager:
         if process is not None:
             self._terminate_group(process.pid)
         self.certificates.remove_private_keys(run_id)
+
+    def freeze_submission_context(self, run_id: str) -> dict:
+        """Persist the non-secret network context needed by delayed Judges."""
+        context = {
+            "domains": list(self.certificates.registry(run_id).get("domains", [])),
+        }
+        path = self.settings.state_root / "runs" / run_id / "submission-context.json"
+        path.write_text(json.dumps(context, indent=2, sort_keys=True), encoding="utf-8")
+        return context
 
     def _validate_submission(self, source: Path) -> dict:
         if not source.is_dir():

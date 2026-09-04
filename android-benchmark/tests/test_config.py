@@ -106,3 +106,21 @@ def test_validate_samples_checks_existence_without_parsing_metadata(tmp_path: Pa
     metadata.write_text("this is deliberately not JSON", encoding="utf-8")
     config = BenchmarkConfig.load(path, project_root=path.parent)
     assert config.samples[0].metadata == metadata
+
+
+def test_judge_stage_does_not_require_samples_test_auth_or_jadx(tmp_path: Path) -> None:
+    path = fixture_config(tmp_path)
+    project = path.parent
+    judge_auth = project / "judge-auth.json"
+    judge_auth.write_text('{"claude":{"api_key":"judge"}}', encoding="utf-8")
+    document = path.read_text(encoding="utf-8")
+    document = document.replace("auth: auth.json", "auth: missing-test-auth.json", 1)
+    document = document.replace("auth: auth.json", "auth: judge-auth.json", 1)
+    path.write_text(document, encoding="utf-8")
+    (project / "samples.csv").unlink()
+    (project / "jadx").unlink()
+
+    config = BenchmarkConfig.load(path, project_root=project, stage="judge")
+    assert config.samples == ()
+    assert config.judge_agents[0].auth == judge_auth
+    assert config.settings(require_jadx=False).state_root == project / "state"
