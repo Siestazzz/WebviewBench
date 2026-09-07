@@ -240,13 +240,14 @@ WEBVIEWBENCH_API=http://<run-gateway>:8070
 WEBVIEWBENCH_TOKEN=<per-run bearer token>
 ```
 
-容器内 `/usr/local/bin/webviewbench` 用 curl 调用五个操作：
+容器内 `/usr/local/bin/webviewbench` 用 curl 调用六类操作：
 
 ```text
 GET  /v1/run
 GET  /v1/site/requests
 POST /v1/certificates
 POST /v1/service
+POST /v1/loopback
 POST /v1/device/final
 ```
 
@@ -303,17 +304,25 @@ service_proxy.py --port <19000 + slot> --route route.json --audit requests.jsonl
 所以它不是只绑定 loopback 或 run gateway；实际外部可达性还取决于宿主防火墙、路由和运行
 环境。这是当前实现需要明确知道的暴露边界。
 
-### 7.3 为什么不需要把测试域名解析到容器 IP
+### 7.3 已申请域名重路由，其他域名透明放行
 
-代理只接受 HTTP `CONNECT`。客户端把目标域名直接交给 proxy：
+代理接受 HTTPS 使用的 HTTP `CONNECT`，也接受普通 HTTP proxy 请求。HTTPS 客户端把目标域名
+直接交给 proxy：
 
 ```http
 CONNECT example.test:443 HTTP/1.1
 ```
 
-service proxy 用 CONNECT target 中的 domain 查 `route.json`，再连接已经记录的 backend IP。
-它不会把该域名通过公共 DNS 解析到 Test/Judge 容器，也不会把 submission 暴露成同名公网
-服务。
+service proxy 用 CONNECT target 中的 domain 查 `route.json`：
+
+- 域名已通过 `webviewbench certificate` 申请时，连接已经记录的 Test/Judge backend IP；
+- 域名未申请时，若配置 `runtime.upstream_proxy`，通过该 HTTP 上游代理建立隧道；否则直接
+  连接原始域名和端口。两种情况都不终止目标 TLS；仅允许
+  `runtime.public_passthrough_ports` 中的端口，且 DNS 结果必须至少包含一个公网地址；
+- 域名已申请但 backend 尚未就绪时返回 403，绝不回退到真实公网域名。
+
+因此，申请域名不需要通过公共 DNS 解析到 Test/Judge 容器，也不会把 submission 暴露成同名
+公网服务；未申请域名则保留 Android 正常访问公网的能力。
 
 注意，这只适用于真正使用 HTTP proxy 的客户端。绕过系统 proxy 的原始 socket、UDP 或自行
 实现的网络栈，不会自动进入这条 CONNECT/TLS 审计链路。
@@ -424,8 +433,50 @@ webviewbench service PORT
 11. proxy 向 requests.jsonl 写入 domain、request line 和 backend
 ```
 
-未注册域名或 backend 为 null 时返回 HTTP 403，并记录 `kind=denied`。TLS、socket、route
-解析错误记录为 `kind=error`。
+未注册域名会通过 `runtime.upstream_proxy`（若配置）或直连方式透明连接原目标，并记录
+`kind=passthrough` 和 `via_upstream_proxy`；代理不会为它签发证书或终止 TLS。
+只有“域名已经注册但 backend 为 null”时才返回 HTTP 403 并记录 `kind=denied`，避免申请域名
+在切换阶段意外泄漏到真实公网。上游代理拒绝 CONNECT 记录为 `kind=upstream-denied`；TLS、
+socket、route 解析错误记录为 `kind=error`。
+
+上游代理必须在统一 YAML 中显式配置，不从 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量隐式继承：
+
+```yaml
+runtime:
+  upstream_proxy: http://127.0.0.1:11451  # 不需要时设为 null
+  public_passthrough_ports: [80, 443]
+  device_loopback_port_min: 20000
+  device_loopback_port_max: 20999
+  loopback_relay_port_base: 22000
+```
+
+当前只接受不带用户名、密码、路径或 query 的 `http://host:port`。这样认证信息不会进入配置快照
+或运行状态；需要认证的上游应通过本机无认证 relay 暴露给 benchmark。
+
+公网 ACL 会拒绝 loopback、私网、链路本地、CGNAT、保留地址和不在白名单中的端口，并记录
+`kind=target-denied`。使用上游代理时，CONNECT/HTTP 也发送到已校验的公网 IP，同时保留原始
+TLS SNI 或 `Host`，避免上游再次解析域名后绕过本地地址检查。普通 HTTP 会剥离
+`Proxy-Authorization`、`Proxy-Connection` 和其他 hop-by-hop 头，并强制单请求连接关闭；
+因此 keep-alive 的后续请求不会未经解析地穿过代理。
+
+### 10.1 AVD localhost 的受控回传
+
+Android 全局代理和系统 curl wrapper 都排除 `localhost,127.0.0.1,::1`，所以 App 请求
+`127.0.0.1` 默认访问 AVD 自身，不会被 service proxy 解释成宿主 loopback。需要模拟“APK
+访问本机服务”时，Test Agent 先让服务监听在自己的容器端口，再调用：
+
+```bash
+webviewbench loopback 20080 8080
+```
+
+平台只允许 `device_loopback_port_min..device_loopback_port_max` 内一个映射，并通过可信宿主
+ADB 创建 `AVD tcp:20080 -> host run-scoped relay -> 当前容器 tcp:8080`。提交清单同时声明
+`device_loopback_port: 20080` 和 `port: 8080`；冻结时二者必须与 PRACTICE 注册一致，延迟 Judge
+再在全新 FINAL AVD/容器上按持久化端口重建，绝不持久化旧容器 IP 或 relay 进程。
+
+Agent 所见 ADB gateway 允许普通 `shell/push/pull`，但拒绝自建/删除 forward/reverse、
+`root/unroot/remount/tcpip/reboot` 等服务。`su` 当前没有被禁止，不能把这一层描述为 Android
+root 权限隔离边界。
 
 ## 11. route.json 为什么能动态更新
 
@@ -534,10 +585,12 @@ pcap，只是应用层路由审计。
 .state/runs/<run-id>/service/requests.jsonl
 ```
 
-三类记录：
+五类记录：
 
 ```text
-denied  域名未注册或 backend 为空
+passthrough 未申请域名已通过配置的上游代理或直连原始 host:port；HTTPS 内容不解密
+denied  已申请域名的 backend 为空
+upstream-denied 上游代理拒绝未申请域名的 CONNECT
 request 已完成 TLS，并成功连接 backend；记录请求行和 backend
 error   socket、TLS、header 或 route 处理异常
 ```
@@ -594,11 +647,12 @@ Judge 网络环境，需要额外拆分执行容器、网络 namespace 或实施
 
 ### 15.4 service proxy 当前监听所有宿主接口
 
-`service_proxy.py` 默认绑定 `0.0.0.0:<19000 + slot>`，且数据面没有 Bearer token。它用“已注册
-domain + backend”作为请求准入条件，但不是只允许 adb reverse 来源。
+`service_proxy.py` 默认绑定 `0.0.0.0:<19000 + slot>`，且数据面没有 Bearer token。它不是只
+允许 adb reverse 来源；不过未注册目标仍受公网地址和端口 ACL 限制，不能把该代理直接用于
+访问宿主 loopback、Docker 私网或链路本地地址。
 
-在不可信局域网或共享宿主场景，应依赖宿主防火墙限制这些端口，或后续把监听地址收紧到
-loopback。当前代码本身没有验证 client source 必须来自 adbd reverse。
+在不可信局域网或共享宿主场景，仍应依赖宿主防火墙限制这些端口，或后续把监听地址收紧到
+专用接口。当前代码本身没有验证 client source 必须来自 adbd reverse。
 
 ### 15.5 model proxy relay 是 bridge 级入口
 
@@ -694,7 +748,7 @@ run gateway:8070  Test control API
 |---|---|
 | Agent 模型 API 连接失败 | bridge 网络、代理环境、`proxy-relay.log`、宿主 HTTPS_PROXY |
 | `webviewbench status` 超时 | run gateway:8070、NO_PROXY、control server 生命周期 |
-| Android CONNECT 得到 403 | domain 是否注册、route backend 是否为空 |
+| Android CONNECT 得到 403 | 该 domain 已注册，但当前 route backend 为空 |
 | TLS 证书错误 | CA 是否安装到当前 generation、leaf domain、设备时间 |
 | `[Errno -5]` 或 backend host 为空 | Judge 是否先 start 再 route、private IP 是否分配 |
 | connection refused | backend port 未监听或服务提前退出；平台不做健康等待 |
@@ -725,6 +779,8 @@ WebViewBench 用 run-private internal network 承载 ADB、Test 控制面和 sub
 用默认 Docker bridge 承载 Test/Agent Judge 的模型 API 出网，用 `adb reverse` 把 Android 的
 localhost HTTP proxy 接到宿主 TLS service proxy，再由动态 route.json 把解密后的请求在
 Test run 的 PRACTICE 指向 Test backend、在独立 Judge run 的 FINAL 指向 Judge backend；
+未申请域名由 service proxy 通过可选上游代理或直连方式透明访问原目标，只有申请域名会被
+重路由和 TLS 终止；
 Test 提交后所有活网络资源都会释放，Judge 按持久化域名重建新网络和证书。这套设计实现了
 run 级地址隔离、单设备 ADB 和可审计的 HTTPS 重路由，但当前并未实现业务容器严格断网、
 submission 与 Agent Judge 的网络隔离、service proxy 的来源认证或跨进程全局端口锁。

@@ -100,12 +100,13 @@ Test 容器里的 `/usr/local/bin/webviewbench` 不是宿主机的 `scripts/wvb`
 webviewbench status
 webviewbench certificate DOMAIN
 webviewbench service PORT
+webviewbench loopback DEVICE_PORT SERVICE_PORT
 webviewbench requests
 webviewbench final
 ```
 
 它通过 `WEBVIEWBENCH_API` 和 `WEBVIEWBENCH_TOKEN` 调用本 run 专属的 HTTP 控制面。
-因此 Agent 不能直接操作编排器，也拿不到 Docker socket；它只能调用明确开放的五个操作。
+因此 Agent 不能直接操作编排器，也拿不到 Docker socket；它只能调用明确开放的六类操作。
 
 ### 2.3 辅助 API 入口：`scripts/wvb-api`
 
@@ -531,8 +532,16 @@ service/route.json      当前域名证书和 backend 路由
 service/requests.jsonl  请求审计
 ```
 
-刚启动时 backend 为 `null`，未注册域名的 CONNECT 也会被拒绝。它不是一个独立 Docker
+刚启动时 backend 为 `null`。未注册域名通过 `runtime.upstream_proxy`（若配置）或宿主直连
+透明放行，但只允许配置的公网端口和公网解析地址；loopback、私网、链路本地等目标记录为
+`target-denied`。已注册但尚无 backend 的域名才会被拒绝。审计文件在 Judge 容器创建前预先
+建立并只读挂载到 `/run/requests.jsonl`，避免第一条请求与挂载时序竞争。它不是一个独立 Docker
 业务容器，而是宿主机 Python 进程。
+
+需要让 APK 访问 AVD 自身 `127.0.0.1` 服务时，Agent 使用
+`webviewbench loopback DEVICE_PORT SERVICE_PORT` 请求一个保留端口映射。平台通过可信宿主 ADB
+创建 reverse，再经 run-scoped relay 到当前 Test/Judge 容器；Agent 自己执行 `adb reverse` 会
+被 ADB 协议代理拒绝。该端口契约随 frozen submission 持久化，并在 fresh FINAL 中重建。
 
 ## 7. Test Agent 容器如何启动、注入什么
 
@@ -681,6 +690,13 @@ PRACTICE 是 Agent 自己需要处理的问题。
 用于 PRACTICE。平台要求恰好存在一个当前 run 的 Test Agent 容器，读取它在 run 私有网络上
 的 IP，把 `route.json.backend` 指向 `<test-container-ip>:PORT`。不做健康等待；Agent 必须
 先把服务真正监听起来。
+
+#### `webviewbench loopback DEVICE_PORT SERVICE_PORT`
+
+用于显式授权一个 AVD localhost 回传。平台要求 device port 位于统一配置的保留范围，并要求
+恰好存在一个当前 Test Agent 容器，然后通过可信宿主 ADB 建立 reverse 和 run-scoped relay。
+冻结 submission 时，`device_loopback_port` 与 `port` 必须和 PRACTICE 注册一致；延迟 Judge
+根据持久化的两个端口在 fresh FINAL 中重新创建映射。
 
 #### `webviewbench requests`
 

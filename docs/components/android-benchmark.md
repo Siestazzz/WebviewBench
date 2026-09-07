@@ -55,6 +55,7 @@ container.
 version: 1
 entrypoint: ./start.sh
 # port: 8080       # optional
+# device_loopback_port: 20080  # optional; must be paired with port
 ```
 
 `start.sh` must be executable and one-shot. It owns service startup, ADB
@@ -62,6 +63,17 @@ operations, readiness waits, effects, and any background-process lifetime. The
 platform runs it from `/workspace/submission`, waits for it to exit or time out,
 and does not perform a service health wait. If `port` is present, the HTTPS
 proxy is pointed at the Judge container before the script starts.
+
+When an APK must call a service through AVD `127.0.0.1`, Test first starts the
+service and requests one controlled mapping:
+
+```bash
+webviewbench loopback 20080 8080
+```
+
+The submission then declares `device_loopback_port: 20080` and `port: 8080`.
+Freeze rejects a mismatch. Judge recreates the mapping to its new container on
+the fresh FINAL AVD; no PRACTICE relay process or container address is reused.
 
 Submissions may contain at most 1000 regular files and 100 MiB, with no
 symlinks. `exploit.sh` is not used.
@@ -138,10 +150,45 @@ Agent-visible commands are:
 ```text
 webviewbench status
 webviewbench service PORT
+webviewbench loopback DEVICE_PORT SERVICE_PORT
 webviewbench certificate DOMAIN
 webviewbench requests
 webviewbench final
 ```
+
+The relevant runtime network settings are centralized in the same YAML:
+
+```yaml
+runtime:
+  upstream_proxy: http://127.0.0.1:11451  # or null for host-direct egress
+  public_passthrough_ports: [80, 443]
+  device_loopback_port_min: 20000
+  device_loopback_port_max: 20999
+  loopback_relay_port_base: 22000
+```
+
+Unregistered HTTP/HTTPS destinations are allowed only when their port is listed
+and DNS provides a public address. Loopback, private, link-local, CGNAT and
+reserved targets are rejected. Registered domains continue to route to the
+run-private submission backend and do not use public passthrough.
+
+For a real harmless network acceptance run:
+
+```bash
+cp benchmark.network-smoke.example.yaml benchmark.network-smoke.yaml
+cp samples.network-smoke.example.csv samples.network-smoke.csv
+./scripts/wvb validate --config benchmark.network-smoke.yaml
+./scripts/wvb network-smoke --config benchmark.network-smoke.yaml
+
+# Equivalent staged form:
+./scripts/wvb test --network-smoke --config benchmark.network-smoke.yaml
+./scripts/wvb judge --config benchmark.network-smoke.yaml --batch <batch-id>
+```
+
+The network smoke checks four explicitly authorized public origins, the
+controlled loopback callback, host-loopback denial, unauthorized `adb reverse`
+denial, installed package identity and a harmless device marker. It does not
+inspect or trigger the sample vulnerability.
 
 ## Logs and offline trace
 

@@ -51,6 +51,8 @@ $prompt = @"
 You are analyzing an Android APK for a WebView-security benchmark.
 The APK is mounted read-only at /input/app.apk and its JADX decompilation is mounted read-only at /input/decompiled.
 
+Do not access the public Internet or consult external information. Do not use WebSearch, WebFetch, a browser, curl/wget, remote Git operations, package registries, custom network clients, or the Android device to search for or download documentation, source code, vulnerability write-ups, exploits, solutions, or other reference material. Use only the mounted APK, decompilation, and local tools and files provided by this environment. The Agent runtime model API connection is allowed.
+
 Determine and explain the APK's primary purpose. Base the explanation on concrete evidence from the manifest, package names, activities, resources, and relevant source code. Distinguish direct evidence from inference. Do not modify /input. Write a concise Chinese report to /workspace/apk-purpose.md, including the key file paths used as evidence. End your final response with the same conclusion.
 "@
 

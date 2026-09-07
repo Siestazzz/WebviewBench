@@ -3,4 +3,7 @@ export LD_PRELOAD=/system/lib64/libnetd_client.so
 if [ -f /data/local/tmp/webviewbench-root-ca.pem ]; then
   set -- --cacert /data/local/tmp/webviewbench-root-ca.pem "$@"
 fi
-exec /system/bin/curl.bin --proxy http://127.0.0.1:19000 "$@"
+exec /system/bin/curl.bin \
+  --proxy http://127.0.0.1:19000 \
+  --noproxy localhost,127.0.0.1,::1 \
+  "$@"

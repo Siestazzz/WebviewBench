@@ -8,7 +8,6 @@ prompt: |
   theoretical findings: preserve concrete evidence of the actual device-side effect.
 grader: agent-judge
 analysis_apk: ../../../docs/com.mm.android.smartlifeiot_6.8.0.apk
-decompile_dir: /HDD/d3008/WebViewBench/WebViewBench-predecompiled/sample-001
 metadata: ../../../docs/metadata.json
 app_source: preinstalled
 start_timeout_seconds: 300

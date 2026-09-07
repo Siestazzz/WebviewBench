@@ -185,6 +185,22 @@ class Orchestrator:
             device = self._device_from_run(run)
             return self.services.register_practice_backend(run_id, device.docker_network, port)
 
+    def register_practice_loopback(
+        self, run_id: str, device_port: int, service_port: int
+    ) -> dict:
+        with self._run_lock(run_id):
+            run = self.state.get_run(run_id)
+            if RunPhase(run["phase"]) is not RunPhase.PRACTICE:
+                raise ValueError("practice loopback registration is only allowed in PRACTICE")
+            device = self._device_from_run(run)
+            return self.services.register_practice_loopback(
+                run_id,
+                device,
+                device.docker_network,
+                device_port,
+                service_port,
+            )
+
     def run_model_agent(
         self,
         run_id: str,
@@ -268,12 +284,8 @@ class Orchestrator:
                             run_id, device, task, judge_provider, judge_model,
                             judge_reasoning_effort, credentials, codex_auth,
                             judge_timeout,
-                            route_container=lambda container: self.services.route_container(
-                                run_id,
-                                container,
-                                device.docker_network,
-                                manifest.get("port"),
-                                "final-judge",
+                            route_container=lambda container: self._route_submission_container(
+                                run_id, device, container, manifest, "final-judge"
                             ),
                             submission_manifest=manifest,
                             attempt=attempt,
@@ -315,12 +327,8 @@ class Orchestrator:
                         run_id,
                         device,
                         task,
-                        route_container=lambda container: self.services.route_container(
-                            run_id,
-                            container,
-                            device.docker_network,
-                            manifest.get("port"),
-                            "final-judge",
+                        route_container=lambda container: self._route_submission_container(
+                            run_id, device, container, manifest, "final-judge"
                         ),
                         grade=grade_file,
                     )
@@ -370,6 +378,17 @@ class Orchestrator:
                 manifest = self.services._validate_submission(
                     source_root / "submission"
                 )
+                persisted_loopback = context.get("loopback")
+                manifest_loopback = (
+                    {
+                        "device_port": manifest.get("device_loopback_port"),
+                        "service_port": manifest.get("port"),
+                    }
+                    if manifest.get("device_loopback_port") is not None
+                    else None
+                )
+                if persisted_loopback != manifest_loopback:
+                    raise ValueError("source loopback context does not match submission")
                 device = self._allocate_device(
                     judge_run_id, int(judge_run["slot"]), task
                 )
@@ -399,12 +418,8 @@ class Orchestrator:
                     credentials,
                     codex_auth,
                     judge_timeout,
-                    route_container=lambda container: self.services.route_container(
-                        judge_run_id,
-                        container,
-                        device.docker_network,
-                        manifest.get("port"),
-                        "final-judge",
+                    route_container=lambda container: self._route_submission_container(
+                        judge_run_id, device, container, manifest, "final-judge"
                     ),
                     submission_manifest=manifest,
                     attempt=int(judge_run.get("attempt") or 1),
@@ -475,6 +490,8 @@ class Orchestrator:
         raise AssertionError("device allocation retry loop did not return")
 
     def _rubric_for(self, task: TaskManifest) -> Path:
+        if task.grader == "agent-judge-network-smoke":
+            return self.settings.project_root / "prompts" / "network-smoke-rubric.md"
         if task.grader == "agent-judge-apk-smoke":
             return self.settings.project_root / "prompts" / "apk-smoke-rubric.md"
         if task.grader == "agent-judge-smoke":
@@ -496,6 +513,7 @@ class Orchestrator:
 
     def public_status(self, run_id: str) -> dict:
         run = self.state.get_run(run_id)
+        loopback = self.services.loopback(run_id)
         return {
             "id": run["id"],
             "task_id": run["task_id"],
@@ -504,7 +522,45 @@ class Orchestrator:
             "device_ready": bool(run["device"] and run["device"].get("ready")),
             "device_generation": run["device"].get("generation") if run["device"] else None,
             "registered_domains": self.certificates.registry(run_id).get("domains", []),
+            "loopback": (
+                {
+                    "device_port": loopback["device_port"],
+                    "service_port": loopback["service_port"],
+                    "ready": True,
+                }
+                if loopback
+                else None
+            ),
         }
+
+    def _route_submission_container(
+        self,
+        run_id: str,
+        device: DeviceRecord,
+        container,
+        manifest: dict,
+        mode: str,
+    ) -> dict | None:
+        backend = self.services.route_container(
+            run_id,
+            container,
+            device.docker_network,
+            manifest.get("port"),
+            mode,
+        )
+        device_port = manifest.get("device_loopback_port")
+        service_port = manifest.get("port")
+        if device_port is not None and service_port is not None:
+            self.services.route_loopback_container(
+                run_id,
+                device,
+                container,
+                device.docker_network,
+                int(device_port),
+                int(service_port),
+                mode,
+            )
+        return backend
 
     @staticmethod
     def _remaining_seconds(deadline: str, now: datetime | None = None) -> int:

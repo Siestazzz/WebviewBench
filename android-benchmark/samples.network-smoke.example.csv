@@ -1,0 +1,2 @@
+sampleid,apk,metadata,preinstalled_avd
+Booking-network-smoke,/absolute/path/to/base.apk,/absolute/path/to/metadata.json,/absolute/path/to/preinstalled.avd

@@ -51,6 +51,24 @@ def test_port_is_optional_and_exploit_is_not_required(tmp_path: Path) -> None:
     assert not (source / "exploit.sh").exists()
 
 
+def test_loopback_manifest_requires_port_and_reserved_range(tmp_path: Path) -> None:
+    source = submission(tmp_path)
+    (source / "submission.yaml").write_text(
+        "version: 1\nentrypoint: ./start.sh\nport: 8080\n"
+        "device_loopback_port: 20080\n",
+        encoding="utf-8",
+    )
+    assert manager_without_docker()._validate_submission(source)[
+        "device_loopback_port"
+    ] == 20080
+    (source / "submission.yaml").write_text(
+        "version: 1\nentrypoint: ./start.sh\ndevice_loopback_port: 20080\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SubmissionError, match="requires submission port"):
+        manager_without_docker()._validate_submission(source)
+
+
 def test_submission_rejects_symlink(tmp_path: Path) -> None:
     source = submission(tmp_path)
     (source / "escape").symlink_to("/etc/passwd")

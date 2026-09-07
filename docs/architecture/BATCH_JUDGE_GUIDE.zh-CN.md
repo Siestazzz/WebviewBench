@@ -33,6 +33,17 @@ Smoke 使用完全相同的数据模型：
 
 其中 `smoke` 是完整 `run --smoke` 的兼容入口。
 
+网络出口与 AVD localhost 的无害验收也沿用同一阶段模型：
+
+```bash
+./scripts/wvb test --network-smoke --config benchmark.network-smoke.yaml
+./scripts/wvb judge --config benchmark.network-smoke.yaml --batch <batch_id>
+./scripts/wvb network-smoke --config benchmark.network-smoke.yaml
+```
+
+`network-smoke` 是完整 `run --network-smoke` 的兼容入口。Judge-only 会在新的 FINAL AVD 和
+Judge 容器中重建 frozen submission 记录的 localhost 端口合同，不恢复 PRACTICE 资源。
+
 ## 2. 四个容易混淆的对象
 
 ### Batch
@@ -239,6 +250,11 @@ PRACTICE 的设备、登录态、marker、缓存、进程和 CA 私钥都不会�
 验收条件：test-only 结束后只存在 `test/SUBMITTED`，没有 Judge run 或活跃 WebViewBench
 容器/Emulator；第一次 Judge 产生 attempt 1，第二次产生 attempt 2，旧 result 保持不变；
 full flow 必须先让全部 Test futures 收敛，再创建 Judge runs。
+
+网络策略验收可把上面命令中的 `--smoke` 换成 `--network-smoke` 并使用
+`benchmark.network-smoke.yaml`。除确认 attempt 不覆盖外，还应检查 Judge 的
+`/run/requests.jsonl`、平台 `tcp:20080` reverse、缺失的未授权 `tcp:20081` reverse，以及
+隐藏 loopback challenge 的 callback evidence。
 
 可直接审计 SQLite：
 

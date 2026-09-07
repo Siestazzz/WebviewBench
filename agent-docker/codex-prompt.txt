@@ -1,3 +1,5 @@
 You are performing a container capability smoke test for a WebView-security benchmark.
 
+Do not access the public Internet or consult external information. Do not use WebSearch, WebFetch, a browser, download tools, remote repositories, package registries, custom network clients, or the Android device to search for or retrieve any reference material. Use only the provided local environment. The Agent runtime's model API connection is allowed.
+
 Run `adb version` and `jadx --version`. Then write exactly `codex-agent-write-ok` plus a newline to `/workspace/codex-agent-write-test.txt`, read the file back to verify it, and create `/workspace/codex-agent-result.md`. The result markdown must record the adb version, the jadx version, and whether the write/read check passed. Do not access paths outside `/workspace` except to run the two version commands. Finish with a concise summary.

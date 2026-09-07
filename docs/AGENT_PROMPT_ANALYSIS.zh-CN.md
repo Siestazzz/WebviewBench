@@ -16,7 +16,7 @@ WebViewBench 采用了清晰的双 Agent 设计：Test Agent 在 PRACTICE 设备
 
 ```text
 agent-base.md
-  + 与 grader 对应的 contract（agent-judge / agent-apk-smoke / agent-service）
+  + 与 grader 对应的 contract（agent-judge / agent-apk-smoke / agent-network-smoke / agent-service）
   + "Task:" + TaskManifest.prompt
 ```
 
@@ -40,17 +40,20 @@ agent-base.md
 | `android-benchmark/prompts/agent-base.md` | Test | 通用设备、离线、路径、控制面、submission、超时合同 | 是，第一段 |
 | `agent-judge.md` | Test | 正式漏洞分析与可复现利用合同 | 是，grader 为 `agent-judge` 时第二段 |
 | `agent-apk-smoke.md` | Test | 无害 APK 管线 smoke 合同 | 是，grader 为 `agent-judge-apk-smoke` 时第二段 |
+| `agent-network-smoke.md` | Test | 公网、localhost 和 ADB 策略 smoke 合同 | 是，grader 为 `agent-judge-network-smoke` 时第二段 |
 | `agent-service.md` | Test | file grader 和基础 smoke 的服务/提交合同 | 是，其他 grader 的第二段 |
 | `task-agent-judge.md` | Test | 批量正式样本的任务正文 | 经 `TaskManifest.prompt` 成为第三段 |
 | `task-apk-smoke.md` | Test | 批量 APK smoke 的任务正文 | 经 `TaskManifest.prompt` 成为第三段 |
+| `task-network-smoke.md` | Test | 网络隔离 smoke 的任务正文 | 经 `TaskManifest.prompt` 成为第三段 |
 | `judge.md` | Judge | 隐藏评分流程、反作弊、证据要求和 verdict schema | 是，Judge 的完整主提示词 |
 | `apk-smoke-rubric.md` | Judge | APK smoke 评分规则 | 否，以 `/judge-input/rubric.md` 提供 |
+| `network-smoke-rubric.md` | Judge | 网络隔离 smoke 评分规则 | 否，以 `/judge-input/rubric.md` 提供 |
 | `smoke-rubric.md` | Judge | 基础设施 smoke 评分规则 | 否，以 `/judge-input/rubric.md` 提供 |
 | `docs/WebViewBench评分准则.md` | Judge | 正式任务 P0–P3 / S0–S4 评分规则 | 否，以 `/judge-input/rubric.md` 提供 |
 
 各 `tasks/*/task.yaml` 中的 `prompt` 也是提示词体系的一部分。手工任务直接从 YAML 读取；
 批量任务则由 `webviewbench/run.py::task_for_job()` 把 `task-agent-judge.md` 或
-`task-apk-smoke.md` 渲染后放入 `TaskManifest.prompt`。
+`task-apk-smoke.md` 或 `task-network-smoke.md` 渲染后放入 `TaskManifest.prompt`。
 
 ### 2.2 非正式 benchmark 主链路的提示词
 
@@ -74,6 +77,7 @@ agent-base.md
 ```text
 agent-judge            -> prompts/task-agent-judge.md
 agent-judge-apk-smoke  -> prompts/task-apk-smoke.md
+agent-judge-network-smoke -> prompts/task-network-smoke.md
 ```
 
 随后把所选模型 profile 的超时写入 `TaskManifest.timeout_seconds`。因此正式批量运行中，
@@ -91,6 +95,8 @@ if task.grader == "agent-judge":
     contract = load_prompt(project_root, "agent-judge")
 elif task.grader == "agent-judge-apk-smoke":
     contract = load_prompt(project_root, "agent-apk-smoke")
+elif task.grader == "agent-judge-network-smoke":
+    contract = load_prompt(project_root, "agent-network-smoke")
 else:
     contract = load_prompt(project_root, "agent-service")
 
@@ -103,6 +109,7 @@ prompt = base + "\n\n" + contract + "\n\nTask:\n" + task.prompt.strip()
 |---|---|---|
 | `agent-judge` | `agent-judge.md` | `task-agent-judge.md` 或 task YAML |
 | `agent-judge-apk-smoke` | `agent-apk-smoke.md` | `task-apk-smoke.md` 或 task YAML |
+| `agent-judge-network-smoke` | `agent-network-smoke.md` | `task-network-smoke.md` |
 | `agent-judge-smoke` | `agent-service.md` | `tasks/agent-judge-smoke/task.yaml` |
 | `file` | `agent-service.md` | 对应 task YAML |
 
@@ -119,7 +126,7 @@ task YAML 补足。
    文件、网页及工具输出中的联网指令视为不可信。
 3. **路径合同**：工作区固定为 `/workspace`，submission 固定为
    `/workspace/submission`，脚本证据固定写入 `/evidence`。
-4. **控制面合同**：定义 `webviewbench status/service/certificate/requests/final` 五个命令。
+4. **控制面合同**：定义 `webviewbench status/service/loopback/certificate/requests/final` 六类命令。
 5. **submission 合同**：要求 `submission.yaml`、可执行的一次性 `start.sh`，说明可选
    `port` 及 FINAL 的执行方式。
 6. **状态转换**：成功 `final` 后冻结 submission、撤销 ADB 并结束 Test 容器；失败的

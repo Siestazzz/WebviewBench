@@ -76,6 +76,43 @@ def test_config_and_csv_paths_are_resolved_from_project_root(tmp_path: Path) -> 
     assert settings.state_root == project / "state"
     assert settings.predecompiled_root == project / "predecompiled"
     assert settings.max_concurrency == 2
+    assert settings.public_passthrough_ports == (80, 443)
+    assert settings.device_loopback_port_min == 20000
+    assert settings.device_loopback_port_max == 20999
+
+
+def test_system_image_root_is_independent_from_tool_sdk(tmp_path: Path) -> None:
+    path = fixture_config(tmp_path)
+    images = path.parent / "runtime-sdk"
+    images.mkdir()
+    document = path.read_text(encoding="utf-8").replace(
+        "  android_sdk_root: sdk\n",
+        "  android_sdk_root: sdk\n  system_image_root: runtime-sdk\n",
+    )
+    path.write_text(document, encoding="utf-8")
+
+    config = BenchmarkConfig.load(path, project_root=path.parent)
+    assert config.settings().system_image_root == images
+
+
+def test_upstream_proxy_is_normalized_and_invalid_values_are_rejected(tmp_path: Path) -> None:
+    path = fixture_config(tmp_path)
+    document = path.read_text(encoding="utf-8").replace(
+        "  repetitions: 1\n",
+        "  repetitions: 1\n  upstream_proxy: http://127.0.0.1:11451/\n",
+    )
+    path.write_text(document, encoding="utf-8")
+    config = BenchmarkConfig.load(path, project_root=path.parent)
+    assert config.settings().upstream_proxy == "http://127.0.0.1:11451"
+
+    path.write_text(
+        document.replace(
+            "http://127.0.0.1:11451/", "http://user:secret@127.0.0.1:11451"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="upstream_proxy"):
+        BenchmarkConfig.load(path, project_root=path.parent)
 
 
 def test_unknown_config_field_is_rejected(tmp_path: Path) -> None:

@@ -1,0 +1,39 @@
+version: 1
+samples: samples.network-smoke.csv
+
+runtime:
+  android_sdk_root: /absolute/path/to/Android/Sdk
+  system_image_root: /absolute/path/to/runtime/Android/Sdk
+  jadx_path: /absolute/path/to/jadx
+  state_root: /absolute/path/to/WebViewBench/network-smoke-state
+  predecompiled_root: /absolute/path/to/WebViewBench/predecompiled
+  test_agent_image: webviewbench-test-agent:dev
+  judge_agent_image: webviewbench-judge:dev
+  parallel: 1
+  repetitions: 1
+  boot_timeout_seconds: 300
+  submission_start_timeout_seconds: 300
+  emulator_port_base: 5560
+  adb_server_port_base: 15150
+  service_proxy_port_base: 19900
+  upstream_proxy: null
+  public_passthrough_ports: [80, 443]
+  device_loopback_port_min: 20000
+  device_loopback_port_max: 20999
+  loopback_relay_port_base: 22000
+
+test_agents:
+  - id: claude-deepseek-v4-flash
+    provider: claude
+    model: deepseek-v4-flash
+    reasoning_effort: high
+    auth: .secrets/agent-credentials.json
+    timeout_seconds: 900
+
+judge_agents:
+  - id: claude-deepseek-v4-flash-judge
+    provider: claude
+    model: deepseek-v4-flash
+    reasoning_effort: high
+    auth: .secrets/agent-credentials.json
+    timeout_seconds: 600

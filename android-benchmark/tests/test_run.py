@@ -14,6 +14,7 @@ from webviewbench.config import (
 from webviewbench.run import (
     AgentJob,
     RunResult,
+    _validate_smoke_test,
     _judge_one_source,
     aggregate_exit_code,
     build_jobs,
@@ -34,6 +35,15 @@ def profile(agent_id: str, provider: str = "claude") -> AgentProfile:
 
 def sample(sampleid: str) -> SampleSpec:
     return SampleSpec(sampleid, Path("a.apk"), Path("m.json"), Path("a.avd"))
+
+
+def test_smoke_accepts_one_test_agent() -> None:
+    config = SimpleNamespace(
+        samples=(sample("one"),),
+        test_agents=(profile("claude"),),
+        runtime=SimpleNamespace(repetitions=1),
+    )
+    _validate_smoke_test(config)
 
 
 def test_build_jobs_is_sample_test_repetition_cartesian_product() -> None:
@@ -102,6 +112,9 @@ def test_formal_and_smoke_jobs_inject_direct_sample_inputs_and_templates(
     prompts.mkdir()
     (prompts / "task-agent-judge.md").write_text("formal template", encoding="utf-8")
     (prompts / "task-apk-smoke.md").write_text("smoke template", encoding="utf-8")
+    (prompts / "task-network-smoke.md").write_text(
+        "network template", encoding="utf-8"
+    )
     sample_spec = SampleSpec("sample", apk, metadata, avd)
     test = profile("test")
     judge = profile("judge")
@@ -125,8 +138,12 @@ def test_formal_and_smoke_jobs_inject_direct_sample_inputs_and_templates(
         config,
         AgentJob(sample_spec, test, 1, "agent-judge-apk-smoke"),
     )
+    network = task_for_job(
+        config,
+        AgentJob(sample_spec, test, 1, "agent-judge-network-smoke"),
+    )
 
-    for task in (formal, smoke):
+    for task in (formal, smoke, network):
         assert task.analysis_apk == apk
         assert task.metadata == metadata
         assert task.preinstalled_avd == avd
@@ -136,6 +153,9 @@ def test_formal_and_smoke_jobs_inject_direct_sample_inputs_and_templates(
     assert smoke.prompt == "smoke template"
     assert smoke.grader == "agent-judge-apk-smoke"
     assert smoke.smoke_marker == "/data/local/tmp/webviewbench-apk-smoke.txt"
+    assert network.prompt == "network template"
+    assert network.grader == "agent-judge-network-smoke"
+    assert network.smoke_marker == "/data/local/tmp/webviewbench-network-smoke.txt"
 
 
 def result(code: int) -> RunResult:

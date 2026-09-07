@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -85,7 +86,8 @@ class AgentRunner:
         secret_volume = None
         container = None
         volumes = self._model_volumes(
-            workspace, evidence, logs, state, task.analysis_apk, task.decompile_dir
+            workspace, evidence, logs, state, task.analysis_apk, task.decompile_dir,
+            task.exp_dir,
         )
         try:
             proxy_environment, relay = self._proxy_environment(device.slot, logs)
@@ -185,6 +187,7 @@ class AgentRunner:
         state: Path,
         analysis_apk: Path | None,
         decompile_dir: Path | None,
+        exp_dir: Path | None = None,
     ) -> dict[str, dict[str, str]]:
         volumes = {
             str(workspace): {"bind": "/workspace", "mode": "rw"},
@@ -203,6 +206,8 @@ class AgentRunner:
                 "bind": "/inputs/decompile",
                 "mode": "ro",
             }
+        if exp_dir is not None:
+            volumes[str(exp_dir)] = {"bind": "/inputs/exp", "mode": "ro"}
         return volumes
 
 
@@ -214,6 +219,8 @@ class AgentRunner:
             contract_name = "agent-judge"
         elif task.grader == "agent-judge-apk-smoke":
             contract_name = "agent-apk-smoke"
+        elif task.grader == "agent-judge-network-smoke":
+            contract_name = "agent-network-smoke"
         else:
             contract_name = "agent-service"
         contract = load_prompt(self.settings.project_root, contract_name)
@@ -265,6 +272,8 @@ class AgentRunner:
             "START_TIMEOUT_SECONDS": str(task.start_timeout_seconds),
             "HOME": "/state/home",
         }
+        if task.grader == "agent-judge-network-smoke":
+            environment["WVB_LOOPBACK_CHALLENGE"] = secrets.token_urlsafe(24)
         volumes = {
             str(submission_root or (run_root / "submission")): {
                 "bind": "/workspace/submission", "mode": "ro"

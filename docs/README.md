@@ -12,6 +12,7 @@
 5. [网络运行机制详解](architecture/NETWORK_RUNTIME_GUIDE.zh-CN.md)：理解容器网络、模型出网、控制面和 HTTPS 路由。
 6. [Android benchmark 使用说明](components/android-benchmark.md)：查看构建、运行、测试和 submission 合同。
 7. [评分准则](WebViewBench评分准则.md)：了解 Agent Judge 的进度与严重度判定。
+8. [网络出口与 AVD localhost 改造说明](changes/NETWORK_EGRESS_LOOPBACK_REFACTOR.zh-CN.md)：查看本次修改、验收记录和安全边界。
 
 ## 架构
 
@@ -28,6 +29,10 @@
 - [远程 Android 模拟器](components/android-runtime.md)
 - [Android 12 AVD 镜像构建](components/android-runtime-tools.md)
 - [Android curl 资产](components/android-curl-asset.md)
+
+## 变更说明
+
+- [网络出口、危险目标过滤与 AVD localhost 回传](changes/NETWORK_EGRESS_LOOPBACK_REFACTOR.zh-CN.md)
 
 ## 离线轨迹抽取
 

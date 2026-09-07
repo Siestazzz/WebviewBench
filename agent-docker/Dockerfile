@@ -1,6 +1,15 @@
+ARG PYTHON_VERSION=3.11.9
+
+FROM python:${PYTHON_VERSION}-slim-bookworm AS python-runtime
+
 FROM node:22-bookworm-slim AS runtime-base
 
+ARG PYTHON_VERSION
 ARG JADX_VERSION=1.5.1
+
+COPY --from=python-runtime /usr/local /usr/local
+
+RUN test "$(python3 --version)" = "Python ${PYTHON_VERSION}"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

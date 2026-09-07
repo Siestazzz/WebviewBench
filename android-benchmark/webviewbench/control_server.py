@@ -108,6 +108,19 @@ class RunControlServer(AbstractContextManager["RunControlServer"]):
                             raise ValueError("request body must contain only an integer port")
                         payload = owner.orchestrator.register_practice_service(owner.run_id, body["port"])
                         kind = "api.service"
+                    elif self.path == "/v1/loopback":
+                        body = self._body()
+                        if set(body) != {"device_port", "service_port"} or not all(
+                            isinstance(body[name], int)
+                            for name in ("device_port", "service_port")
+                        ):
+                            raise ValueError(
+                                "request body must contain integer device_port and service_port"
+                            )
+                        payload = owner.orchestrator.register_practice_loopback(
+                            owner.run_id, body["device_port"], body["service_port"]
+                        )
+                        kind = "api.loopback"
                     elif self.path == "/v1/device/final":
                         run = owner.orchestrator.state.get_run(owner.run_id)
                         if RunPhase(run["phase"]) is RunPhase.FINAL:

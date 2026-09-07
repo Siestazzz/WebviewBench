@@ -71,6 +71,9 @@ def test_agent_judge_metadata_is_validated_but_not_public(tmp_path: Path) -> Non
 
 def test_apk_smoke_judge_metadata_is_sanitized(tmp_path: Path) -> None:
     task = judge_task(tmp_path)
+    source_metadata = json.loads(task.metadata.read_text(encoding="utf-8"))
+    source_metadata["root_cause"] = "real-world metadata may use a string"
+    task.metadata.write_text(json.dumps(source_metadata), encoding="utf-8")
     avd = tmp_path / "sample.avd"
     avd.mkdir()
     (avd / "config.ini").write_text("avd.id=sample\n", encoding="utf-8")

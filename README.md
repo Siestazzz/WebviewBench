@@ -32,6 +32,8 @@ Judge Agent。
 完整文档索引见 [docs/README.md](docs/README.md)。架构、submission 约束、
 隔离边界与运行参数见
 [docs/components/android-benchmark.md](docs/components/android-benchmark.md)。
+公网放行、危险目标过滤和 AVD localhost 回传的本次改造见
+[docs/changes/NETWORK_EGRESS_LOOPBACK_REFACTOR.zh-CN.md](docs/changes/NETWORK_EGRESS_LOOPBACK_REFACTOR.zh-CN.md)。
 
 ## 构建
 
@@ -65,6 +67,14 @@ cp samples.example.csv samples.csv
 `./scripts/wvb test --smoke` 只运行无害 APK Test，`./scripts/wvb smoke` 或
 `./scripts/wvb run --smoke` 则运行完整 smoke。延迟 Judge 必须保留配置中的
 `runtime.state_root`，其中包含 frozen submission、批次索引和 Judge 所需的任务快照。
+
+网络隔离验收使用独立配置：
+
+```bash
+cp benchmark.network-smoke.example.yaml benchmark.network-smoke.yaml
+cp samples.network-smoke.example.csv samples.network-smoke.csv
+./scripts/wvb network-smoke --config benchmark.network-smoke.yaml
+```
 
 ## 测试与 trace
 

@@ -1,22 +1,39 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-WEBVIEWBENCH_ROOT="/home/d3008/phy/workspace/WebViewGPT/WebViewBench"
-PROJECT_ROOT="$WEBVIEWBENCH_ROOT/android-benchmark"
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+WEBVIEWBENCH_ROOT="$(cd "$PROJECT_ROOT/.." && pwd)"
 RUNTIME_ROOT="$WEBVIEWBENCH_ROOT/android-runtime"
-TOOLS_SDK="${ANDROID_TOOLS_SDK:-/home/d3008/phy/workspace/languages/Android/Sdk}"
+if [ -f "$PROJECT_ROOT/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$PROJECT_ROOT/.env"
+  set +a
+fi
+TOOLS_SDK="${ANDROID_TOOLS_SDK:-${ANDROID_SDK_ROOT:-}}"
+[ -n "$TOOLS_SDK" ] || { echo "错误：请在 $PROJECT_ROOT/.env 配置 ANDROID_SDK_ROOT" >&2; exit 1; }
+[ -n "${WEBVIEWBENCH_DATA_ROOT:-}" ] || { echo "错误：请在 $PROJECT_ROOT/.env 配置 WEBVIEWBENCH_DATA_ROOT" >&2; exit 1; }
 EMULATOR="$TOOLS_SDK/emulator/emulator"
 ADB="$TOOLS_SDK/platform-tools/adb"
 RUNTIME_SDK="$RUNTIME_ROOT/sdk"
-BASE_AVD="$RUNTIME_ROOT/avds/base/webviewbench_api31_base.avd"
-AVD_HOME="$RUNTIME_ROOT/avds/instances"
-STATE_ROOT="$RUNTIME_ROOT/state"
+HOST_LIB_DIR="$RUNTIME_ROOT/host-libs/usr/lib/x86_64-linux-gnu"
+[ ! -d "$HOST_LIB_DIR" ] || export LD_LIBRARY_PATH="$HOST_LIB_DIR:$HOST_LIB_DIR/pulseaudio${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+AVD_HOME="$WEBVIEWBENCH_DATA_ROOT/avds/instances"
+STATE_ROOT="$WEBVIEWBENCH_DATA_ROOT/manual-device-state"
 RUNS_ROOT="$STATE_ROOT/runs"
 LOCKS_ROOT="$STATE_ROOT/locks"
-USER_HOME="$RUNTIME_ROOT/user-home"
+USER_HOME="$STATE_ROOT/user-home"
 
 AVD_NAME=""
 COPY_FROM=""
+PROFILE="api31-default"
+PROFILE_EXPLICIT=0
+PROFILE_API=""
+PROFILE_ABI=""
+PROFILE_BASE=""
+PROFILE_IMAGE=""
 ADB_PORT=""
 EMU_PORT=""
 SCRCPY_PORT=""
@@ -40,6 +57,9 @@ AVD 不存在时自动从 base 创建；已存在时保留原数据。
   --wipe                  清空已有 AVD 数据和 snapshot 后冷启动
   --cold-boot             跳过旧 snapshot 冷启动，关机时仍保存新 snapshot
   --copy-from <avd-name>  目标不存在时，完整复制一个已停止的 AVD 后启动
+  --profile <profile>     新建实例的 rooted base profile：
+                          api30-compat | api31-default | api33-modern
+                          默认 api31-default
   --adb-port <1-65535>    指定专用 adb server 端口
   --emu-port <even-port>  指定 emulator console 偶数端口
   --scrcpy-port <port>    指定 scrcpy 转发端口
@@ -146,6 +166,8 @@ while [ $# -gt 0 ]; do
     --cold-boot) COLD_BOOT=1; shift ;;
     --copy-from) [ $# -ge 2 ] || die "--copy-from 缺少值"; COPY_FROM="$2"; shift 2 ;;
     --copy-from=*) COPY_FROM="${1#*=}"; shift ;;
+    --profile) [ $# -ge 2 ] || die "--profile 缺少值"; PROFILE="$2"; PROFILE_EXPLICIT=1; shift 2 ;;
+    --profile=*) PROFILE="${1#*=}"; PROFILE_EXPLICIT=1; shift ;;
     --adb-port) [ $# -ge 2 ] || die "--adb-port 缺少值"; ADB_PORT="$2"; shift 2 ;;
     --adb-port=*) ADB_PORT="${1#*=}"; shift ;;
     --emu-port) [ $# -ge 2 ] || die "--emu-port 缺少值"; EMU_PORT="$2"; shift 2 ;;
@@ -159,6 +181,48 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+case "$PROFILE" in
+  api30-compat)
+    PROFILE_API=30
+    PROFILE_ABI=x86_64
+    PROFILE_BASE="$RUNTIME_ROOT/avds/base/webviewbench_api30_compat_base.avd"
+    PROFILE_IMAGE="system-images/android-30/google_apis/x86_64/"
+    ;;
+  api31-default)
+    PROFILE_API=31
+    PROFILE_ABI=x86_64
+    PROFILE_BASE="$RUNTIME_ROOT/avds/base/webviewbench_api31_base.avd"
+    PROFILE_IMAGE="system-images/android-31/google_apis/x86_64/"
+    ;;
+  api33-modern)
+    PROFILE_API=33
+    PROFILE_ABI=x86_64
+    PROFILE_BASE="$RUNTIME_ROOT/avds/base/webviewbench_api33_modern_base.avd"
+    PROFILE_IMAGE="system-images/android-33/google_apis/x86_64/"
+    ;;
+  *) die "未知 profile '$PROFILE'（可选 api30-compat | api31-default | api33-modern）" ;;
+esac
+BASE_AVD="$PROFILE_BASE"
+
+profile_from_config() {
+  local avd_dir="$1" image target
+  [ -f "$avd_dir/config.ini" ] || return 1
+  image=$(sed -n -E 's|^image\.sysdir\.1 *= *||p' "$avd_dir/config.ini" | tail -1)
+  target=$(sed -n -E 's|^target *= *android-([0-9]+).*|\1|p' "$avd_dir/config.ini" | tail -1)
+  case "$image:$target" in
+    system-images/android-30/google_apis/x86_64/:30) echo api30-compat ;;
+    system-images/android-31/google_apis/x86_64/:31) echo api31-default ;;
+    system-images/android-33/google_apis/x86_64/:33) echo api33-modern ;;
+    *) return 1 ;;
+  esac
+}
+
+verify_instance_profile() {
+  local avd_dir="$1" actual
+  actual=$(profile_from_config "$avd_dir") || die "无法识别 $avd_dir 的 system image/profile"
+  [ "$actual" = "$PROFILE" ] || die "AVD profile 不匹配：实例为 '$actual'，请求为 '$PROFILE'"
+}
+
 if [ -n "$COPY_FROM" ]; then
   COPY_FROM="$(normalize_name "$COPY_FROM")"
   valid_name "$COPY_FROM" || die "非法源 AVD 名 '$COPY_FROM'"
@@ -167,8 +231,9 @@ fi
 
 [ -x "$EMULATOR" ] || die "找不到 emulator: $EMULATOR"
 [ -x "$ADB" ] || die "找不到 adb: $ADB"
-[ -d "$BASE_AVD" ] || die "runtime 尚未初始化，缺少 base AVD: $BASE_AVD"
-[ -f "$RUNTIME_SDK/system-images/android-31/google_apis/x86_64/system.img" ] || die "runtime 系统镜像不完整"
+[ -d "$BASE_AVD" ] || die "runtime 尚未初始化 profile '$PROFILE'，缺少 base AVD: $BASE_AVD"
+[ -f "$RUNTIME_SDK/$PROFILE_IMAGE/system.img" ] || die "runtime 系统镜像不完整: $RUNTIME_SDK/$PROFILE_IMAGE"
+verify_instance_profile "$BASE_AVD"
 [[ "$BOOT_TIMEOUT" =~ ^[0-9]+$ ]] && (( BOOT_TIMEOUT >= 1 )) || die "--boot-timeout 必须是正整数"
 for value in "$ADB_PORT" "$EMU_PORT" "$SCRCPY_PORT"; do [ -z "$value" ] || valid_port "$value" || die "非法端口 '$value'"; done
 [ -z "$EMU_PORT" ] || (( EMU_PORT % 2 == 0 )) || die "emulator console 端口必须为偶数"
@@ -199,6 +264,7 @@ if [ ! -d "$AVD_HOME/$AVD_NAME.avd" ]; then
   if [ -n "$COPY_FROM" ]; then
     [ -d "$AVD_HOME/$COPY_FROM.avd" ] || die "源 AVD '$COPY_FROM' 不存在"
     [ -f "$AVD_HOME/$COPY_FROM.ini" ] || die "源 AVD '$COPY_FROM' 缺少 .ini"
+    verify_instance_profile "$AVD_HOME/$COPY_FROM.avd"
     SOURCE_LOCK_FILE="$LOCKS_ROOT/$COPY_FROM.lock"
     exec {SOURCE_LOCK_FD}>"$SOURCE_LOCK_FILE"
     flock -n "$SOURCE_LOCK_FD" || die "源 AVD '$COPY_FROM' 正在启动或停止"
@@ -224,10 +290,13 @@ EOF
   sed -i -E \
     -e "s|^avd\.id *=.*|avd.id = $AVD_NAME|" \
     -e "s|^avd\.name *=.*|avd.name = $AVD_NAME|" \
-    -e 's|^image\.sysdir\.1 *=.*|image.sysdir.1 = system-images/android-31/google_apis/x86_64/|' \
+    -e "s|^image\.sysdir\.1 *=.*|image.sysdir.1 = $PROFILE_IMAGE|" \
+    -e "s|^target *=.*|target = android-$PROFILE_API|" \
     "$AVD_HOME/$AVD_NAME.avd/config.ini"
+  sed -i -E "s|^target=.*|target=android-$PROFILE_API|" "$AVD_HOME/$AVD_NAME.ini"
 else
   [ -f "$AVD_HOME/$AVD_NAME.ini" ] || die "缺少 $AVD_NAME.ini"
+  verify_instance_profile "$AVD_HOME/$AVD_NAME.avd"
 fi
 
 # Some source AVDs were created with Quick Boot forcibly disabled. Normalize
@@ -273,6 +342,7 @@ elif [ "$COLD_BOOT" = 1 ]; then
   BOOT_ARGS=(-no-snapshot-load)
 fi
 nohup "$EMULATOR" -avd "$AVD_NAME" -port "$EMU_PORT" -no-window -no-audio -no-boot-anim \
+  -sysdir "$RUNTIME_SDK/$PROFILE_IMAGE" -gpu swiftshader_indirect \
   -netdelay none -netfast "${BOOT_ARGS[@]}" -no-metrics \
   >"$RUN_DIR/logs/emulator.stdout.log" 2>"$RUN_DIR/logs/emulator.stderr.log" \
   {AVD_LOCK_FD}>&- {ALLOC_LOCK_FD}>&- &
@@ -280,9 +350,10 @@ EMU_PID=$!
 
 tmp_meta="$RUN_DIR/connection.json.tmp"
 jq -n --arg avd "$AVD_NAME" --arg serial "$SERIAL" \
+  --arg profile "$PROFILE" --argjson api "$PROFILE_API" --arg abi "$PROFILE_ABI" \
   --argjson pid "$EMU_PID" --argjson adb_port "$ADB_PORT" --argjson emu_port "$EMU_PORT" \
   --argjson scrcpy_port "$SCRCPY_PORT" --arg started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{avd:$avd,serial:$serial,pid:$pid,adb_port:$adb_port,emu_port:$emu_port,scrcpy_port:$scrcpy_port,started_at:$started_at}' > "$tmp_meta"
+  '{avd:$avd,profile:$profile,api:$api,abi:$abi,magisk_expected:"30.7",move_certificate_expected:"1.5.8",serial:$serial,pid:$pid,adb_port:$adb_port,emu_port:$emu_port,scrcpy_port:$scrcpy_port,started_at:$started_at}' > "$tmp_meta"
 mv "$tmp_meta" "$RUN_DIR/connection.json"
 flock -u "$ALLOC_LOCK_FD"
 
@@ -300,6 +371,18 @@ while (( SECONDS < deadline )); do
 done
 [ "$BOOT" = 1 ] || die "${BOOT_TIMEOUT} 秒内未完成 boot"
 
+ACTUAL_API=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')
+[ "$ACTUAL_API" = "$PROFILE_API" ] || die "设备 API 不匹配：期望 $PROFILE_API，实际 ${ACTUAL_API:-unknown}"
+MAGISK_VERSION=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell magisk -v 2>/dev/null | tr -d '\r' || true)
+[[ "$MAGISK_VERSION" == 30.7:* ]] || die "profile '$PROFILE' 的 Magisk 未就绪：${MAGISK_VERSION:-missing}"
+"$ADB" -P "$ADB_PORT" -s "$SERIAL" shell su -c id 2>/dev/null | tr -d '\r' | grep -q 'uid=0(root)' || die "profile '$PROFILE' 的 Magisk su 不可用"
+MODULE_VERSION=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell su -c "sed -n 's/^version=v//p' /data/adb/modules/MoveCertificate/module.prop" 2>/dev/null | tr -d '\r' || true)
+[ "$MODULE_VERSION" = 1.5.8 ] || die "profile '$PROFILE' 的 MoveCertificate 版本异常：${MODULE_VERSION:-missing}"
+tmp_meta="$RUN_DIR/connection.json.tmp"
+jq --arg magisk "$MAGISK_VERSION" --arg module "$MODULE_VERSION" \
+  '.magisk_version=$magisk | .move_certificate_version=$module' "$RUN_DIR/connection.json" > "$tmp_meta"
+mv "$tmp_meta" "$RUN_DIR/connection.json"
+
 if grep -Eiq 'snapshot.*(corrupt|invalid|incompatible)|snapshot.*(load|restore).*error|error.*(load|restore).*snapshot' \
     "$RUN_DIR/logs/emulator.stdout.log" "$RUN_DIR/logs/emulator.stderr.log"; then
   echo "警告：旧 snapshot 加载失败，emulator 已回退冷启动；snapshot 未被脚本删除" >&2
@@ -311,6 +394,7 @@ echo
 echo "=============================================="
 echo "  设备就绪:     $SERIAL"
 echo "  AVD:          $AVD_NAME"
+echo "  Profile:      $PROFILE (API $PROFILE_API / $PROFILE_ABI)"
 echo "  emulator PID: $EMU_PID"
 echo "  adb 端口:     $ADB_PORT"
 echo "  scrcpy 端口:  $SCRCPY_PORT"

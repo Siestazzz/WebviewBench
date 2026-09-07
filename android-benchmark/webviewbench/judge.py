@@ -27,7 +27,7 @@ class AgentJudgeGrader:
         if destination.exists():
             shutil.rmtree(destination)
         destination.mkdir(mode=0o700)
-        if task.grader == "agent-judge-apk-smoke":
+        if task.grader in {"agent-judge-apk-smoke", "agent-judge-network-smoke"}:
             (destination / "metadata.json").write_text(
                 json.dumps(task.judge_metadata(), indent=2, ensure_ascii=False),
                 encoding="utf-8",

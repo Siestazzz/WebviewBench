@@ -205,6 +205,14 @@ chmod 700 "$run_dir"
 prompt='You are analyzing an Android APK for a WebView-security benchmark.
 The APK is mounted read-only at /input/app.apk.
 
+Do not access the public Internet or consult external information. Do not use
+WebSearch, WebFetch, a browser, curl/wget, remote Git operations, package
+registries, custom network clients, or the Android device to search for or
+download documentation, source code, vulnerability write-ups, exploits,
+solutions, or other reference material. Use only the mounted APK and the local
+tools and files provided by this environment. The Agent runtime model API
+connection is allowed.
+
 Work inside /workspace. First decompile the APK yourself with jadx, for example:
   jadx -d /workspace/decompiled /input/app.apk
 If jadx is too slow or fails, inspect the package with `unzip -l /input/app.apk`

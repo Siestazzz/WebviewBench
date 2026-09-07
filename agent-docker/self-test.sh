@@ -10,6 +10,11 @@ adb version
 echo '== jadx =='
 jadx --version
 
+echo '== python3 =='
+python3 --version
+test "$(python3 --version)" = "Python 3.11.9"
+python3 -c 'import http.server, json, urllib.parse'
+
 echo '== qoder cn cli =='
 qoderclicn --version
 

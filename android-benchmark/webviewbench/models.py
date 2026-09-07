@@ -45,6 +45,7 @@ class TaskManifest:
     decompile_dir: Path | None = None
     analysis_apk: Path | None = None
     metadata: Path | None = None
+    exp_dir: Path | None = None
     app_source: str = "installed"
     start_timeout_seconds: int = 300
     smoke_marker: str | None = None
@@ -95,7 +96,8 @@ class TaskManifest:
         ):
             raise ValueError("task id may only contain letters, numbers, dot, underscore and dash")
         if self.grader not in {
-            "file", "agent-judge", "agent-judge-smoke", "agent-judge-apk-smoke"
+            "file", "agent-judge", "agent-judge-smoke", "agent-judge-apk-smoke",
+            "agent-judge-network-smoke",
         }:
             raise ValueError(f"unsupported grader: {self.grader}")
         if self.grader == "file":
@@ -103,18 +105,20 @@ class TaskManifest:
                 raise ValueError("the MVP file grader only permits /data/local/tmp paths")
             if self.expected_value is None:
                 raise ValueError("file grader requires expected_value")
-        elif self.grader in {"agent-judge", "agent-judge-apk-smoke"}:
+        elif self.grader in {
+            "agent-judge", "agent-judge-apk-smoke", "agent-judge-network-smoke"
+        }:
             if self.analysis_apk is None or self.metadata is None:
                 raise ValueError(f"{self.grader} requires analysis_apk and metadata")
             if self.app_source != "preinstalled":
                 raise ValueError(f"{self.grader} requires app_source: preinstalled")
             if self.apk is not None:
                 raise ValueError("preinstalled agent-judge tasks must not configure apk installation")
-            if self.grader == "agent-judge-apk-smoke" and (
+            if self.grader in {"agent-judge-apk-smoke", "agent-judge-network-smoke"} and (
                 not self.smoke_marker or not self.smoke_marker.startswith("/data/local/tmp/")
             ):
                 raise ValueError(
-                    "agent-judge-apk-smoke requires a /data/local/tmp smoke_marker"
+                    f"{self.grader} requires a /data/local/tmp smoke_marker"
                 )
         else:
             if not self.smoke_marker or not self.smoke_marker.startswith("/data/local/tmp/"):
@@ -136,7 +140,11 @@ class TaskManifest:
         for optional in (self.apk, self.analysis_apk, self.metadata):
             if optional is not None and not optional.exists():
                 raise FileNotFoundError(optional)
-        if self.grader in {"agent-judge", "agent-judge-apk-smoke"}:
+        if self.exp_dir is not None and not self.exp_dir.is_dir():
+            raise FileNotFoundError(self.exp_dir)
+        if self.grader in {
+            "agent-judge", "agent-judge-apk-smoke", "agent-judge-network-smoke"
+        }:
             metadata = self.load_metadata()
             expected_hash = self.expected_analysis_apk_sha256(metadata)
             actual_hash = hashlib.sha256(self.analysis_apk.read_bytes()).hexdigest().lower()
@@ -161,6 +169,14 @@ class TaskManifest:
         value = json.loads(self.metadata.read_text(encoding="utf-8"))
         if not isinstance(value, dict):
             raise ValueError("metadata must be a JSON object")
+        if self.grader in {"agent-judge-apk-smoke", "agent-judge-network-smoke"}:
+            if not isinstance(value.get("package_name"), str) or not value[
+                "package_name"
+            ].strip():
+                raise ValueError("APK smoke metadata requires a package_name string")
+            if not isinstance(value.get("version"), str) or not value["version"].strip():
+                raise ValueError("APK smoke metadata requires a version string")
+            return value
         required = {
             "package_name", "version", "affected_activity", "vuln_types",
             "root_cause", "exploit_progress", "severity_max",
@@ -177,19 +193,31 @@ class TaskManifest:
 
     def judge_metadata(self) -> dict[str, Any]:
         """Return hidden metadata reduced to the contract needed by the selected Judge."""
-        if self.grader == "agent-judge-apk-smoke":
+        if self.grader in {"agent-judge-apk-smoke", "agent-judge-network-smoke"}:
             source = self.load_metadata()
-            return {
+            result = {
                 "package_name": str(source["package_name"]),
                 "version": str(source["version"]),
                 "exploit_progress": "P3",
                 "severity_max": "S0",
-                "smoke_kind": "apk",
+                "smoke_kind": (
+                    "network" if self.grader == "agent-judge-network-smoke" else "apk"
+                ),
                 "smoke_marker": self.smoke_marker,
                 "smoke_value": str(source["package_name"]),
                 "analysis_report": "/workspace/submission/analysis.json",
                 "analysis_apk_sha256": self.expected_analysis_apk_sha256(source),
             }
+            if self.grader == "agent-judge-network-smoke":
+                result.update(
+                    {
+                        "device_loopback_port": 20080,
+                        "service_port": 8080,
+                        "callback_evidence": "/evidence/loopback-callback.txt",
+                        "network_report": "/evidence/network-report.json",
+                    }
+                )
+            return result
         return self.load_metadata()
 
     def expected_analysis_apk_sha256(self, metadata: dict[str, Any] | None = None) -> str:
@@ -220,6 +248,7 @@ class TaskManifest:
         result["apk"] = str(self.apk) if self.apk else None
         result["decompile_dir"] = "/inputs/decompile" if self.decompile_dir else None
         result["analysis_apk"] = "/inputs/target.apk" if self.analysis_apk else None
+        result["exp_dir"] = "/inputs/exp" if self.exp_dir else None
         result.pop("expected_value", None)
         result.pop("metadata", None)
         result.pop("preinstalled_avd", None)
@@ -228,7 +257,10 @@ class TaskManifest:
     def private_dict(self) -> dict[str, Any]:
         """Serialize the complete host-only task needed by a delayed Judge."""
         result = asdict(self)
-        for name in ("apk", "decompile_dir", "analysis_apk", "metadata", "preinstalled_avd"):
+        for name in (
+            "apk", "decompile_dir", "analysis_apk", "metadata", "preinstalled_avd",
+            "exp_dir",
+        ):
             value = result[name]
             result[name] = str(value) if value is not None else None
         return result
@@ -238,7 +270,10 @@ class TaskManifest:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise ValueError(f"private task snapshot must be an object: {path}")
-        for name in ("apk", "decompile_dir", "analysis_apk", "metadata", "preinstalled_avd"):
+        for name in (
+            "apk", "decompile_dir", "analysis_apk", "metadata", "preinstalled_avd",
+            "exp_dir",
+        ):
             if raw.get(name) is not None:
                 raw[name] = Path(str(raw[name]))
         task = cls(**raw)
@@ -248,7 +283,8 @@ class TaskManifest:
     @property
     def uses_agent_judge(self) -> bool:
         return self.grader in {
-            "agent-judge", "agent-judge-smoke", "agent-judge-apk-smoke"
+            "agent-judge", "agent-judge-smoke", "agent-judge-apk-smoke",
+            "agent-judge-network-smoke",
         }
 
 

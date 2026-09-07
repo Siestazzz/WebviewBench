@@ -28,24 +28,40 @@ class RunServiceManager:
         self.certificates = certificates
         self.docker = docker.from_env(timeout=300)
         self._proxy_processes: dict[str, subprocess.Popen[bytes]] = {}
+        self._loopback_processes: dict[str, subprocess.Popen[bytes]] = {}
 
     def start_proxy(self, run_id: str, slot: int) -> None:
         runtime = self._runtime(run_id)
         runtime.mkdir(parents=True, exist_ok=True)
         route = runtime / "route.json"
+        audit = runtime / "requests.jsonl"
+        audit.touch(exist_ok=True)
         self._write_route(run_id, {"domains": {}, "backend": None})
         log = (runtime / "proxy-console.log").open("wb")
-        process = subprocess.Popen(
+        command = [
+            sys.executable,
+            str(Path(__file__).with_name("service_proxy.py")),
+            "--port",
+            str(self.settings.service_proxy_port_base + slot),
+            "--route",
+            str(route),
+            "--audit",
+            str(audit),
+        ]
+        upstream_proxy = getattr(self.settings, "upstream_proxy", None)
+        if upstream_proxy:
+            command.extend(["--upstream-proxy", upstream_proxy])
+        command.extend(
             [
-                sys.executable,
-                str(Path(__file__).with_name("service_proxy.py")),
-                "--port",
-                str(self.settings.service_proxy_port_base + slot),
-                "--route",
-                str(route),
-                "--audit",
-                str(runtime / "requests.jsonl"),
-            ],
+                "--allowed-ports",
+                ",".join(
+                    str(port)
+                    for port in getattr(self.settings, "public_passthrough_ports", (80, 443))
+                ),
+            ]
+        )
+        process = subprocess.Popen(
+            command,
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -93,9 +109,117 @@ class RunServiceManager:
         self._write_route(run_id, route)
         return route["backend"]
 
+    def register_practice_loopback(
+        self,
+        run_id: str,
+        device: DeviceRecord,
+        network_name: str,
+        device_port: int,
+        service_port: int,
+    ) -> dict:
+        containers = self.docker.containers.list(
+            filters={
+                "label": [
+                    f"webviewbench.run_id={run_id}",
+                    "webviewbench.role=test-agent",
+                ]
+            }
+        )
+        if len(containers) != 1:
+            raise SubmissionError("exactly one running agent container is required")
+        return self.route_loopback_container(
+            run_id,
+            device,
+            containers[0],
+            network_name,
+            device_port,
+            service_port,
+            "practice-test-agent",
+        )
+
+    def route_loopback_container(
+        self,
+        run_id: str,
+        device: DeviceRecord,
+        container,
+        network_name: str,
+        device_port: int,
+        service_port: int,
+        mode: str,
+    ) -> dict:
+        if not self.settings.device_loopback_port_min <= device_port <= self.settings.device_loopback_port_max:
+            raise ValueError(
+                "device loopback port must be inside the configured reserved range"
+            )
+        if not 1 <= service_port <= 65535:
+            raise ValueError("loopback service port must be between 1 and 65535")
+        if run_id in self._loopback_processes:
+            raise SubmissionError("this run already has a loopback relay")
+        container.reload()
+        address = (
+            container.attrs.get("NetworkSettings", {})
+            .get("Networks", {})
+            .get(network_name, {})
+            .get("IPAddress", "")
+        )
+        if not address:
+            raise SubmissionError(f"container {container.name} has no run-private address")
+        host_port = self.settings.loopback_relay_port_base + device.slot
+        runtime = self._runtime(run_id)
+        runtime.mkdir(parents=True, exist_ok=True)
+        log = (runtime / "loopback-relay.log").open("wb")
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("tcp_relay.py")),
+                "--listen-host", "127.0.0.1",
+                "--listen-port", str(host_port),
+                "--target-host", address,
+                "--target-port", str(service_port),
+            ],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        log.close()
+        time.sleep(0.2)
+        if process.poll() is not None:
+            raise SubmissionError("device loopback relay failed to start")
+        try:
+            self.certificates.backend.adb(
+                device,
+                "reverse",
+                f"tcp:{device_port}",
+                f"tcp:{host_port}",
+                check=True,
+            )
+        except Exception:
+            self._terminate_group(process.pid)
+            raise
+        self._loopback_processes[run_id] = process
+        result = {
+            "device_port": device_port,
+            "service_port": service_port,
+            "host_relay_port": host_port,
+            "mode": mode,
+            "container": container.name,
+        }
+        (runtime / "loopback.json").write_text(
+            json.dumps(result, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        return result
+
     def freeze_submission(self, run_id: str) -> dict:
         source = self.settings.state_root / "runs" / run_id / "workspace" / "submission"
         manifest = self._validate_submission(source)
+        if manifest.get("device_loopback_port") is not None:
+            loopback = self.loopback(run_id)
+            expected = (manifest["device_loopback_port"], manifest["port"])
+            actual = (loopback.get("device_port"), loopback.get("service_port"))
+            if expected != actual:
+                raise SubmissionError(
+                    "submission loopback ports must match the PRACTICE registration"
+                )
         snapshot = self.settings.state_root / "runs" / run_id / "submission"
         if snapshot.exists():
             raise SubmissionError("submission has already been frozen")
@@ -193,12 +317,24 @@ class RunServiceManager:
         process = self._proxy_processes.pop(run_id, None)
         if process is not None:
             self._terminate_group(process.pid)
+        loopback = self._loopback_processes.pop(run_id, None)
+        if loopback is not None:
+            self._terminate_group(loopback.pid)
         self.certificates.remove_private_keys(run_id)
 
     def freeze_submission_context(self, run_id: str) -> dict:
         """Persist the non-secret network context needed by delayed Judges."""
+        loopback = self.loopback(run_id)
         context = {
             "domains": list(self.certificates.registry(run_id).get("domains", [])),
+            "loopback": (
+                {
+                    "device_port": loopback["device_port"],
+                    "service_port": loopback["service_port"],
+                }
+                if loopback
+                else None
+            ),
         }
         path = self.settings.state_root / "runs" / run_id / "submission-context.json"
         path.write_text(json.dumps(context, indent=2, sort_keys=True), encoding="utf-8")
@@ -241,7 +377,30 @@ class RunServiceManager:
         port = None if raw_port is None else int(raw_port)
         if port is not None and not 1 <= port <= 65535:
             raise SubmissionError("submission port must be between 1 and 65535")
-        return {"entrypoint": entrypoint, "port": port}
+        raw_loopback = manifest.get("device_loopback_port")
+        device_loopback_port = None if raw_loopback is None else int(raw_loopback)
+        if device_loopback_port is not None:
+            if port is None:
+                raise SubmissionError("device_loopback_port requires submission port")
+            settings = getattr(self, "settings", None)
+            if not (
+                getattr(settings, "device_loopback_port_min", 20000)
+                <= device_loopback_port
+                <= getattr(settings, "device_loopback_port_max", 20999)
+            ):
+                raise SubmissionError(
+                    "device_loopback_port is outside the configured reserved range"
+                )
+        result = {"entrypoint": entrypoint, "port": port}
+        if device_loopback_port is not None:
+            result["device_loopback_port"] = device_loopback_port
+        return result
+
+    def loopback(self, run_id: str) -> dict | None:
+        path = self._runtime(run_id) / "loopback.json"
+        if not path.is_file():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
 
     def _runtime(self, run_id: str) -> Path:
         return self.settings.state_root / "runs" / run_id / "service"

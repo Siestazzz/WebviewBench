@@ -65,6 +65,7 @@ def test_proxy_start_resets_route_and_passes_its_path(
 ) -> None:
     manager = make_manager(tmp_path)
     manager.settings.service_proxy_port_base = 19000
+    manager.settings.upstream_proxy = "http://127.0.0.1:11451"
     manager._proxy_processes = {}
     commands: list[list[str]] = []
 
@@ -83,4 +84,51 @@ def test_proxy_start_resets_route_and_passes_its_path(
     manager.start_proxy("run1", 2)
     route = tmp_path / "runs" / "run1" / "service" / "route.json"
     assert commands[0][commands[0].index("--route") + 1] == str(route)
+    assert commands[0][commands[0].index("--upstream-proxy") + 1] == (
+        "http://127.0.0.1:11451"
+    )
     assert json.loads(route.read_text(encoding="utf-8"))["backend"] is None
+    assert (route.parent / "requests.jsonl").is_file()
+
+
+def test_loopback_route_is_run_scoped_and_installs_adb_reverse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = make_manager(tmp_path)
+    manager.settings.device_loopback_port_min = 20000
+    manager.settings.device_loopback_port_max = 20999
+    manager.settings.loopback_relay_port_base = 22000
+    manager._loopback_processes = {}
+    adb_calls: list[tuple] = []
+    manager.certificates = SimpleNamespace(
+        backend=SimpleNamespace(
+            adb=lambda *args, **kwargs: adb_calls.append((args, kwargs))
+        )
+    )
+
+    class Process:
+        pid = 1234
+
+        def poll(self):
+            return None
+
+    commands: list[list[str]] = []
+    monkeypatch.setattr(
+        "webviewbench.services.subprocess.Popen",
+        lambda command, **kwargs: commands.append(command) or Process(),
+    )
+    monkeypatch.setattr("webviewbench.services.time.sleep", lambda seconds: None)
+    device = SimpleNamespace(slot=2)
+    result = manager.route_loopback_container(
+        "run1", device, FakeContainer(), "wvb-run1", 20080, 8080, "final-judge"
+    )
+
+    assert result["host_relay_port"] == 22002
+    assert commands[0][commands[0].index("--target-port") + 1] == "8080"
+    assert adb_calls[0][0][1:] == (
+        "reverse", "tcp:20080", "tcp:22002"
+    )
+    persisted = json.loads(
+        (tmp_path / "runs" / "run1" / "service" / "loopback.json").read_text()
+    )
+    assert persisted["device_port"] == 20080

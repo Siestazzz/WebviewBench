@@ -76,6 +76,20 @@ def test_preinstalled_avd_uses_direct_task_path(tmp_path: Path) -> None:
     assert backend._preinstalled_avd_source(task) == avd
 
 
+def test_avd_system_image_is_resolved_from_runtime_root(tmp_path: Path) -> None:
+    image = tmp_path / "runtime-sdk/system-images/android-33/google_apis/x86_64"
+    image.mkdir(parents=True)
+    (image / "system.img").write_bytes(b"image")
+    config = tmp_path / "config.ini"
+    config.write_text(
+        "image.sysdir.1 = system-images/android-33/google_apis/x86_64/\n",
+        encoding="utf-8",
+    )
+    backend = HostEmulatorBackend.__new__(HostEmulatorBackend)
+    backend.settings = SimpleNamespace(system_image_root=tmp_path / "runtime-sdk")
+    assert backend._system_image_dir(config) == image
+
+
 def test_pid_alive_rejects_zombie_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("webviewbench.device.os.kill", lambda pid, signal: None)
     monkeypatch.setattr(

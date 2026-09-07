@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from webviewbench.decompile import (
+    APK_SMOKE_DECOMPILE_ARGUMENTS,
     DECOMPILE_ARGUMENTS,
     DECOMPILE_SCHEMA_VERSION,
     DecompileError,
@@ -69,6 +70,13 @@ def test_decompile_is_complete_and_uses_show_bad_code() -> None:
     assert "--show-bad-code" in DECOMPILE_ARGUMENTS
     assert "--no-res" not in DECOMPILE_ARGUMENTS
     assert "--threads-count" in DECOMPILE_ARGUMENTS
+
+
+def test_apk_smoke_uses_real_jadx_resources_without_full_source_decompilation() -> None:
+    task = SimpleNamespace(grader="agent-judge-apk-smoke")
+    assert DecompileManager._arguments(task) == APK_SMOKE_DECOMPILE_ARGUMENTS
+    assert "--no-src" in APK_SMOKE_DECOMPILE_ARGUMENTS
+    assert "--no-src" not in DECOMPILE_ARGUMENTS
 
 
 def test_build_runs_host_jadx_and_records_backend(tmp_path: Path) -> None:

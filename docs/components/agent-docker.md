@@ -7,7 +7,7 @@ docker build --target test-agent -t webviewbench-test-agent:dev .
 docker build --target judge -t webviewbench-judge:dev .
 ```
 
-The base contains ADB client, JADX/Java, curl, jq, ripgrep, git, Codex CLI,
+The base contains ADB client, JADX/Java, Python 3.11.9, curl, jq, ripgrep, git, Codex CLI,
 Qoder CN CLI and Claude Code. It runs as uid 10001 and creates the common paths
 `/workspace/submission`, `/evidence`, `/logs`, and `/state/home`.
 
@@ -42,4 +42,5 @@ docker run --rm --entrypoint /usr/local/bin/agent-entrypoint \
   -e SELF_TEST_ONLY=1 webviewbench-judge:dev
 ```
 
-The test checks all three model CLIs, ADB, JADX and workspace read/write.
+The test checks all three model CLIs, ADB, JADX, exact Python 3.11.9 standard-library support
+and workspace read/write.

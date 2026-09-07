@@ -23,8 +23,10 @@
 /android-benchmark/test.avif
 /android-benchmark/benchmark.yaml
 /android-benchmark/benchmark.smoke.yaml
+/android-benchmark/benchmark.network-smoke.yaml
 /android-benchmark/samples.csv
 /android-benchmark/samples.smoke.csv
+/android-benchmark/samples.network-smoke.csv
 /android-benchmark/samples.unresolved.txt
 
 # Python-generated files

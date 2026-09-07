@@ -271,11 +271,17 @@ repetitions = 1
 emulator_port_base = 5580
 adb_server_port_base = 15037
 service_proxy_port_base = 19000
+upstream_proxy = None  # 或 "http://127.0.0.1:11451"
+public_passthrough_ports = (80, 443)
+device_loopback_port_min = 20000
+device_loopback_port_max = 20999
+loopback_relay_port_base = 22000
 ```
 
 `BenchmarkConfig.load()` 使用 Pydantic 严格解析 `benchmark.yaml` 和四列 samples CSV，
 拒绝未知字段、重复 ID、缺失 APK/metadata/AVD 或认证文件。`Settings` 只从解析后的
-runtime 部分构建，没有 `.env` 或进程环境变量覆盖层。验证是阶段感知的：Test/反编译读取
+runtime 部分构建，没有 `.env` 或进程环境变量覆盖层。`upstream_proxy` 必须是显式带端口且
+不含认证信息的 HTTP URL；未配置时公网请求采用宿主直连。验证是阶段感知的：Test/反编译读取
 samples 并要求 Test credentials 与 JADX；Judge 只要求 Judge credentials、Android 运行时、
 state root 及 source Test run 中已持久化的输入，不重新读取 samples CSV。
 
@@ -293,6 +299,7 @@ file
 agent-judge
 agent-judge-smoke
 agent-judge-apk-smoke
+agent-judge-network-smoke
 ```
 
 它不只是 YAML DTO，还承担强校验：
@@ -756,8 +763,8 @@ str(run_root / "submission"): {
 
 ### 15.2 service_proxy 的数据面
 
-`service_proxy.py` 只接受 HTTP CONNECT。它从 CONNECT target 取域名，查 route 中对应
-证书和 backend：
+`service_proxy.py` 接受 HTTPS 使用的 HTTP CONNECT，也接受明文 HTTP proxy 请求。对已注册
+域名，它从 target 取域名并查 route 中对应证书和 backend：
 
 ```python
 context.load_cert_chain(domain_config["cert"], domain_config["key"])
@@ -765,8 +772,14 @@ client = context.wrap_socket(request, server_side=True)
 upstream = socket.create_connection((backend["host"], backend["port"]))
 ```
 
-随后把解密后的 HTTP 请求头和后续数据转发到 submission service，并记录 domain、请求行和
-backend。未注册域名或 backend 为空时直接 403。
+随后把解密后的 HTTP 请求转发到 submission service，并记录 domain、请求行和 backend。
+未注册域名先经过公网地址及端口 ACL，再通过显式上游代理或宿主直连并记录
+`kind=passthrough`；loopback、私网、链路本地等危险目标记录 `kind=target-denied` 并返回 403。
+已注册但 backend 为空时仍直接 403，防止切换期间回退到真实公网。
+
+明文 HTTP 转发会把 absolute-form 改为 origin-form，读取 `Content-Length` body，剥离代理专用
+及 hop-by-hop 头并强制 `Connection: close`，保证每个请求重新经过 ACL，而不是盲目 relay
+keep-alive 连接上的后续请求。
 
 ### 15.3 证书安装
 

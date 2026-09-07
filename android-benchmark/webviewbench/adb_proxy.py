@@ -4,6 +4,7 @@ import argparse
 import select
 import socket
 import threading
+from datetime import datetime, timezone
 
 
 def _read_exact(sock: socket.socket, size: int) -> bytes:
@@ -39,14 +40,31 @@ def _fail(client: socket.socket, message: str) -> None:
     client.sendall(b"FAIL" + f"{len(payload):04x}".encode("ascii") + payload)
 
 
+def _audit(event: str, service: str) -> None:
+    timestamp = datetime.now(timezone.utc).isoformat()
+    print(f"{timestamp} {event} {service}", flush=True)
+
+
 def _filter_request(service: str, serial: str) -> str | None:
+    if service.startswith("host:tport:"):
+        allowed = {f"host:tport:{serial}", f"host:tport:serial:{serial}"}
+        return service if service in allowed else None
+    if service.startswith("host:transport-id:"):
+        return f"host:transport:{serial}"
     if service == "host:transport-any":
         return f"host:transport:{serial}"
     if service.startswith("host:transport:"):
         return service if service == f"host:transport:{serial}" else None
     if service.startswith("host-serial:"):
         prefix = f"host-serial:{serial}:"
-        return service if service.startswith(prefix) else None
+        if not service.startswith(prefix):
+            return None
+        operation = service.removeprefix(prefix)
+        if operation.startswith(
+            ("forward:", "killforward:", "reverse:", "tcpip:", "root:", "remount:", "reboot:")
+        ):
+            return None
+        return service
     if service.startswith("host-usb:") or service.startswith("host-local:"):
         return None
     if service.startswith(("host:connect:", "host:disconnect:", "host:emulator:")):
@@ -58,6 +76,31 @@ def _filter_request(service: str, serial: str) -> str | None:
     if service.startswith("host:"):
         return service
     return None
+
+
+def _filter_device_service(service: str) -> str | None:
+    blocked = (
+        "reverse:forward:",
+        "reverse:killforward:",
+        "reverse:killforward-all",
+        "root:",
+        "unroot:",
+        "remount:",
+        "tcpip:",
+        "reboot:",
+    )
+    return None if service.startswith(blocked) else service
+
+
+def _forward_status(client: socket.socket, upstream: socket.socket) -> bool:
+    status = _read_exact(upstream, 4)
+    client.sendall(status)
+    if status == b"OKAY":
+        return True
+    if status == b"FAIL":
+        length = _read_exact(upstream, 4)
+        client.sendall(length + _read_exact(upstream, int(length, 16)))
+    return False
 
 
 def _relay(left: socket.socket, right: socket.socket) -> None:
@@ -98,15 +141,33 @@ def _handle(client: socket.socket, target_host: str, target_port: int, serial: s
     with client:
         try:
             service = _read_request(client)
+            _audit("host-request", service)
             with socket.create_connection((target_host, target_port), timeout=10) as upstream:
                 if service in {"host:devices", "host:devices-l"}:
                     _devices(client, upstream, service, serial)
                     return
                 filtered = _filter_request(service, serial)
                 if filtered is None:
+                    _audit("denied", service)
                     _fail(client, "ADB service denied by WebViewBench device isolation")
                     return
                 upstream.sendall(_packet(filtered))
+                selects_transport = filtered.startswith("host:transport:") or filtered.startswith(
+                    "host:tport:"
+                )
+                if selects_transport:
+                    if not _forward_status(client, upstream):
+                        return
+                    if filtered.startswith("host:tport:"):
+                        client.sendall(_read_exact(upstream, 8))
+                    device_service = _read_request(client)
+                    _audit("device-request", device_service)
+                    allowed = _filter_device_service(device_service)
+                    if allowed is None:
+                        _audit("denied", device_service)
+                        _fail(client, "ADB service denied by WebViewBench device isolation")
+                        return
+                    upstream.sendall(_packet(allowed))
                 _relay(client, upstream)
         except (ConnectionError, OSError, UnicodeError):
             return

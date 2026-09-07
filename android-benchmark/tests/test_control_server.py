@@ -32,10 +32,21 @@ class FakeOrchestrator:
         self.state.phase = RunPhase.FINAL
         return SimpleNamespace(ready=True, generation=2)
 
+    def register_practice_loopback(
+        self, run_id: str, device_port: int, service_port: int
+    ) -> dict:
+        self.calls.append(f"loopback:{device_port}:{service_port}")
+        return {"device_port": device_port, "service_port": service_port}
 
-def request(url: str, token: str | None, method: str = "GET") -> tuple[int, dict]:
+
+def request(
+    url: str, token: str | None, method: str = "GET", payload: dict | None = None
+) -> tuple[int, dict]:
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    item = urllib.request.Request(url, headers=headers, method=method)
+    data = json.dumps(payload).encode() if payload is not None else None
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    item = urllib.request.Request(url, headers=headers, method=method, data=data)
     try:
         with urllib.request.urlopen(item) as response:
             return response.status, json.load(response)
@@ -67,3 +78,18 @@ def test_run_control_server_removes_dryrun_submit_and_replace(tmp_path: Path) ->
         assert request(f"{server.url}/v1/submit", "secret", "POST")[0] == 404
         assert request(f"{server.url}/v1/device/replace", "secret", "POST")[0] == 404
     assert orchestrator.calls == []
+
+
+def test_run_control_server_registers_loopback(tmp_path: Path) -> None:
+    orchestrator = FakeOrchestrator(tmp_path)
+    task = TaskManifest("task", "prompt", "file", "/data/local/tmp/result", "ok")
+    with RunControlServer(orchestrator, "run1", "secret", task, "127.0.0.1", 0) as server:
+        status, body = request(
+            f"{server.url}/v1/loopback",
+            "secret",
+            "POST",
+            {"device_port": 20080, "service_port": 8080},
+        )
+    assert status == 200
+    assert body == {"device_port": 20080, "service_port": 8080}
+    assert orchestrator.calls == ["loopback:20080:8080"]

@@ -22,6 +22,13 @@ DECOMPILE_ARGUMENTS = [
     "--log-level",
     "warn",
 ]
+APK_SMOKE_DECOMPILE_ARGUMENTS = [
+    "--no-src",
+    "--threads-count",
+    "4",
+    "--log-level",
+    "warn",
+]
 
 
 class DecompileError(RuntimeError):
@@ -65,7 +72,7 @@ class DecompileManager:
             and manifest.get("apk_sha256") == self._apk_sha256(task.analysis_apk)
             and manifest.get("backend") == "host"
             and manifest.get("jadx_version") == self._jadx_version()
-            and manifest.get("arguments") == DECOMPILE_ARGUMENTS
+            and manifest.get("arguments") == self._arguments(task)
             and (target / "sources").is_dir()
             and (target / "resources").is_dir()
             and (target / ".complete").is_file()
@@ -83,6 +90,7 @@ class DecompileManager:
         try:
             jadx = self._jadx()
             version = self._jadx_version()
+            arguments = self._arguments(task)
             environment = os.environ.copy()
             environment.setdefault(
                 "JADX_CACHE_DIR", str(self.settings.predecompiled_root / ".jadx-cache")
@@ -90,7 +98,7 @@ class DecompileManager:
             environment["JADX_TMP_DIR"] = str(temporary_root)
             command = [
                 str(jadx),
-                *DECOMPILE_ARGUMENTS,
+                *arguments,
                 "--output-dir",
                 str(staging),
                 str(apk),
@@ -121,6 +129,10 @@ class DecompileManager:
                 raise DecompileError(
                     f"host JADX failed for {task.id} with exit code {exit_code}"
                 )
+            if getattr(task, "grader", None) in {
+                "agent-judge-apk-smoke", "agent-judge-network-smoke"
+            }:
+                (staging / "sources").mkdir(exist_ok=True)
             if not (staging / "sources").is_dir() or not (staging / "resources").is_dir():
                 raise DecompileError("JADX output is missing sources or resources")
             (staging / "jadx-version.txt").write_text(version + "\n", encoding="utf-8")
@@ -133,7 +145,7 @@ class DecompileManager:
                 "jadx_version": version,
                 "jadx_exit_code": exit_code,
                 "completed_with_errors": accepted_error_completion,
-                "arguments": DECOMPILE_ARGUMENTS,
+                "arguments": arguments,
                 "completed_at": datetime.now(UTC).isoformat(),
             }
             (staging / "build.json").write_text(
@@ -160,6 +172,14 @@ class DecompileManager:
                 "host JADX executable not found; set WEBVIEWBENCH_JADX or JADX_HOME"
             )
         return jadx
+
+    @staticmethod
+    def _arguments(task: TaskManifest) -> list[str]:
+        if getattr(task, "grader", None) in {
+            "agent-judge-apk-smoke", "agent-judge-network-smoke"
+        }:
+            return APK_SMOKE_DECOMPILE_ARGUMENTS
+        return DECOMPILE_ARGUMENTS
 
     def _jadx_version(self) -> str:
         result = subprocess.run(

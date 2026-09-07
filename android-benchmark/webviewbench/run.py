@@ -16,6 +16,7 @@ from uuid import uuid4
 from .agent import AgentRunner
 from .config import (
     DEFAULT_CONFIG,
+    DEFAULT_NETWORK_SMOKE_CONFIG,
     DEFAULT_SMOKE_CONFIG,
     AgentProfile,
     BenchmarkConfig,
@@ -28,6 +29,7 @@ from .prompts import load_prompt
 
 
 APK_SMOKE_MARKER = "/data/local/tmp/webviewbench-apk-smoke.txt"
+NETWORK_SMOKE_MARKER = "/data/local/tmp/webviewbench-network-smoke.txt"
 
 
 @dataclass(frozen=True)
@@ -130,22 +132,50 @@ def build_jobs(
     ]
 
 
+def _sample_exp_dir(metadata_path: Path) -> Path | None:
+    """Resolve the sample's optional reference exploit directory from metadata.json."""
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    relative = metadata.get("exp_dir") if isinstance(metadata, dict) else None
+    if not relative:
+        return None
+    exp_dir = (metadata_path.parent / str(relative)).resolve()
+    return exp_dir if exp_dir.is_dir() else None
+
+
 def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
     smoke = job.task_kind == "agent-judge-apk-smoke"
+    network_smoke = job.task_kind == "agent-judge-network-smoke"
+    exp_dir = None if smoke or network_smoke else _sample_exp_dir(job.sample.metadata)
     task = TaskManifest(
         id=job.sample.sampleid,
         prompt=load_prompt(
             config.project_root,
-            "task-apk-smoke" if smoke else "task-agent-judge",
+            (
+                "task-network-smoke"
+                if network_smoke
+                else (
+                    "task-apk-smoke"
+                    if smoke
+                    else ("task-agent-judge-exp" if exp_dir else "task-agent-judge")
+                )
+            ),
         ).strip(),
         grader=job.task_kind,
         timeout_seconds=job.test_agent.timeout_seconds,
         analysis_apk=job.sample.apk,
         decompile_dir=(config.runtime.predecompiled_root / job.sample.sampleid).resolve(),
         metadata=job.sample.metadata,
+        exp_dir=exp_dir,
         app_source="preinstalled",
         start_timeout_seconds=config.runtime.submission_start_timeout_seconds,
-        smoke_marker=APK_SMOKE_MARKER if smoke else None,
+        smoke_marker=(
+            NETWORK_SMOKE_MARKER
+            if network_smoke
+            else (APK_SMOKE_MARKER if smoke else None)
+        ),
         preinstalled_avd=job.sample.preinstalled_avd,
     )
     task.validate()
@@ -167,8 +197,6 @@ def _validate_credentials(config: BenchmarkConfig, role: str) -> None:
 def _validate_smoke_test(config: BenchmarkConfig) -> None:
     if not config.samples:
         raise ValueError("smoke config must contain at least one sample")
-    if len(config.test_agents) != 2:
-        raise ValueError("smoke config requires exactly two test agents")
     if config.runtime.repetitions != 1:
         raise ValueError("smoke config requires repetitions: 1")
 
@@ -297,13 +325,19 @@ def _append_judge_manifest(
     temporary.replace(path)
 
 
-def run_test_batch(config: BenchmarkConfig, *, smoke: bool = False) -> dict:
-    if smoke:
+def run_test_batch(
+    config: BenchmarkConfig, *, smoke: bool = False, network_smoke: bool = False
+) -> dict:
+    if smoke or network_smoke:
         _validate_smoke_test(config)
     _validate_credentials(config, "test")
     settings = config.settings(require_jadx=True)
     orchestrator = Orchestrator(settings)
-    task_kind = "agent-judge-apk-smoke" if smoke else "agent-judge"
+    task_kind = (
+        "agent-judge-network-smoke"
+        if network_smoke
+        else ("agent-judge-apk-smoke" if smoke else "agent-judge")
+    )
     jobs = build_jobs(
         config.samples,
         config.test_agents,
@@ -438,7 +472,7 @@ def run_judge_batch(config: BenchmarkConfig, batch_id: str) -> dict:
     except KeyError as exc:
         raise ValueError(f"batch not found in {settings.state_root}: {batch_id}") from exc
     if (
-        batch["task_kind"] == "agent-judge-apk-smoke"
+        batch["task_kind"] in {"agent-judge-apk-smoke", "agent-judge-network-smoke"}
         and len(config.judge_agents) != 1
     ):
         raise ValueError("smoke Judge requires exactly one judge agent")
@@ -481,8 +515,14 @@ def run_judge_batch(config: BenchmarkConfig, batch_id: str) -> dict:
     }
 
 
-def run_full_batch(config: BenchmarkConfig, *, smoke: bool = False) -> dict:
-    test_report = run_test_batch(config, smoke=smoke)
+def run_full_batch(
+    config: BenchmarkConfig, *, smoke: bool = False, network_smoke: bool = False
+) -> dict:
+    test_report = (
+        run_test_batch(config, smoke=smoke, network_smoke=True)
+        if network_smoke
+        else run_test_batch(config, smoke=smoke)
+    )
     if test_report["submitted"]:
         judge_report = run_judge_batch(config, str(test_report["batch_id"]))
     else:
@@ -537,7 +577,14 @@ def _config_argument(parser: argparse.ArgumentParser) -> None:
 
 def _load_config(args, stage: str) -> BenchmarkConfig:
     smoke = bool(getattr(args, "smoke", False) or args.command == "smoke")
-    default = DEFAULT_SMOKE_CONFIG if smoke else DEFAULT_CONFIG
+    network_smoke = bool(
+        getattr(args, "network_smoke", False) or args.command == "network-smoke"
+    )
+    default = (
+        DEFAULT_NETWORK_SMOKE_CONFIG
+        if network_smoke
+        else (DEFAULT_SMOKE_CONFIG if smoke else DEFAULT_CONFIG)
+    )
     return BenchmarkConfig.load(args.config or default, stage=stage)
 
 
@@ -550,12 +597,14 @@ def main(raw_args: list[str] | None = None) -> None:
     )
     _config_argument(run_parser)
     run_parser.add_argument("--smoke", action="store_true")
+    run_parser.add_argument("--network-smoke", action="store_true")
 
     test_parser = subparsers.add_parser(
         "test", help="run Test and persist submissions"
     )
     _config_argument(test_parser)
     test_parser.add_argument("--smoke", action="store_true")
+    test_parser.add_argument("--network-smoke", action="store_true")
 
     judge_parser = subparsers.add_parser(
         "judge", help="Judge a persisted Test batch"
@@ -567,6 +616,11 @@ def main(raw_args: list[str] | None = None) -> None:
         "smoke", help="compatibility full APK smoke"
     )
     _config_argument(smoke_parser)
+
+    network_smoke_parser = subparsers.add_parser(
+        "network-smoke", help="compatibility full network smoke"
+    )
+    _config_argument(network_smoke_parser)
 
     for command, help_text in (
         ("validate", "validate configuration, credentials and sample paths"),
@@ -623,7 +677,9 @@ def main(raw_args: list[str] | None = None) -> None:
         return
 
     if args.command == "test":
-        report = run_test_batch(config, smoke=args.smoke)
+        report = run_test_batch(
+            config, smoke=args.smoke, network_smoke=args.network_smoke
+        )
     elif args.command == "judge":
         report = run_judge_batch(config, args.batch)
     else:
@@ -631,6 +687,8 @@ def main(raw_args: list[str] | None = None) -> None:
             config,
             smoke=args.command == "smoke"
             or bool(getattr(args, "smoke", False)),
+            network_smoke=args.command == "network-smoke"
+            or bool(getattr(args, "network_smoke", False)),
         )
     print(json.dumps(report, indent=2, ensure_ascii=False))
     code = _report_exit_code(report)

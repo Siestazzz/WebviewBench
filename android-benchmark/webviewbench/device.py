@@ -110,6 +110,7 @@ class HostEmulatorBackend:
         )
         self._rewrite_avd_identity(target_dir / "config.ini", avd_name)
         self._rewrite_avd_runtime_paths(target_dir, avd_home)
+        system_image_dir = self._system_image_dir(target_dir / "config.ini")
 
         emulator_port = self.settings.emulator_port_base + slot * 2
         adb_server_port = self.settings.adb_server_port_base + slot
@@ -126,6 +127,8 @@ class HostEmulatorBackend:
                 str(self.settings.emulator),
                 "-avd",
                 avd_name,
+                "-sysdir",
+                str(system_image_dir),
                 "-port",
                 str(emulator_port),
                 "-no-window",
@@ -306,6 +309,16 @@ class HostEmulatorBackend:
             "global",
             "http_proxy",
             f"127.0.0.1:{device_port}",
+            check=True,
+        )
+        self.adb(
+            device,
+            "shell",
+            "settings",
+            "put",
+            "global",
+            "global_http_proxy_exclusion_list",
+            "localhost,127.0.0.1,::1",
             check=True,
         )
 
@@ -514,6 +527,25 @@ class HostEmulatorBackend:
                 line = f"{key} = {avd_home}"
             rewritten.append(line)
         hardware.write_text("\n".join(rewritten) + "\n", encoding="utf-8")
+
+    def _system_image_dir(self, config: Path) -> Path:
+        value = next(
+            (
+                line.split("=", 1)[1].strip()
+                for line in config.read_text(encoding="utf-8").splitlines()
+                if line.startswith("image.sysdir.1") and "=" in line
+            ),
+            "",
+        )
+        if not value:
+            raise DeviceError(f"AVD config is missing image.sysdir.1: {config}")
+        relative = Path(value)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise DeviceError(f"AVD system image path must be relative: {value}")
+        directory = (self.settings.system_image_root / relative).resolve()
+        if not (directory / "system.img").is_file():
+            raise DeviceError(f"AVD system image is missing: {directory}")
+        return directory
 
     @staticmethod
     def _pid_alive(pid: int) -> bool:

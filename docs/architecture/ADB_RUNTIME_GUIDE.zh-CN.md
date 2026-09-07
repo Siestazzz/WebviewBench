@@ -324,6 +324,42 @@ HTTPS 的 CONNECT 解析、TLS 终止和 backend 选择由 `service_proxy.py` �
 如果 Agent 显式写 `adb -s emulator-5582 ...`，但当前分配的是 `emulator-5580`，过滤代理会在
 transport 层拒绝，而不是仅依赖 Agent 自觉遵守 prompt。
 
+新版 adb 选择 serial 时会发送 `host:tport:serial:<serial>`，成功响应还包含 8 字节 transport
+ID，随后才在同一连接发送 device service。过滤代理会校验 serial、正确转发 transport ID，
+再单独解析下一条 service；因此普通 `adb shell/push/pull` 可用，但不能利用新版 tport 流程
+绕过 device-service 黑名单。
+
+当前拒绝的高风险服务包括：
+
+- Agent 自建或删除 host forward、device reverse；
+- `adb root`、`unroot`、`remount`、`tcpip` 和 `reboot`；
+- 选择其他 serial、任意 transport、连接/断开其他设备和关闭 ADB server。
+
+平台自己的 reverse 不经过该网关，而是由可信宿主路径直连 slot 私有 ADB Server，因此仍可
+创建固定 HTTP proxy 映射和受控 localhost 映射。`adb shell su ...` 当前没有被过滤；这套规则
+用于保护宿主端口和跨 run ADB 控制面，不是 Android root 权限隔离。
+
+### 8.1 受控 AVD localhost 映射
+
+普通 `127.0.0.1` 请求留在 AVD 内。需要让 APK 模拟访问本机服务时，Agent 调用：
+
+```bash
+webviewbench loopback 20080 8080
+```
+
+平台校验设备端口位于统一 YAML 的保留范围，然后用宿主 ADB 建立：
+
+```text
+AVD 127.0.0.1:20080
+  -> adb reverse
+  -> host 127.0.0.1:<loopback_relay_port_base + slot>
+  -> run-scoped TCP relay
+  -> 当前 Test/Judge 容器:8080
+```
+
+Test submission 只持久化 device/service 两个端口；FINAL 会在新 AVD 和新 Judge 容器上重新解析
+目标地址并创建 relay，不保存或复用 PRACTICE 的容器 IP。
+
 ## 9. `webviewbench final` 时 ADB 如何撤权
 
 `final` 的关键顺序是：

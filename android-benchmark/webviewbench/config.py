@@ -4,6 +4,7 @@ import csv
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = PROJECT_ROOT / "benchmark.yaml"
 DEFAULT_SMOKE_CONFIG = PROJECT_ROOT / "benchmark.smoke.yaml"
+DEFAULT_NETWORK_SMOKE_CONFIG = PROJECT_ROOT / "benchmark.network-smoke.yaml"
 SAMPLE_COLUMNS = ["sampleid", "apk", "metadata", "preinstalled_avd"]
 
 
@@ -24,6 +26,7 @@ class RuntimeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     android_sdk_root: Path
+    system_image_root: Path | None = None
     jadx_path: Path
     state_root: Path
     predecompiled_root: Path
@@ -36,6 +39,48 @@ class RuntimeConfig(BaseModel):
     emulator_port_base: int = Field(default=5580, ge=1, le=65534)
     adb_server_port_base: int = Field(default=15037, ge=1, le=65535)
     service_proxy_port_base: int = Field(default=19000, ge=1, le=65535)
+    upstream_proxy: str | None = None
+    public_passthrough_ports: tuple[int, ...] = (80, 443)
+    device_loopback_port_min: int = Field(default=20000, ge=1024, le=65535)
+    device_loopback_port_max: int = Field(default=20999, ge=1024, le=65535)
+    loopback_relay_port_base: int = Field(default=22000, ge=1024, le=65535)
+
+    @field_validator("public_passthrough_ports")
+    @classmethod
+    def valid_public_passthrough_ports(cls, value: tuple[int, ...]) -> tuple[int, ...]:
+        if not value or any(not 1 <= port <= 65535 for port in value):
+            raise ValueError("public_passthrough_ports must contain valid TCP ports")
+        if len(set(value)) != len(value):
+            raise ValueError("public_passthrough_ports must not contain duplicates")
+        return value
+
+    @field_validator("upstream_proxy")
+    @classmethod
+    def valid_upstream_proxy(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value.strip())
+        if (
+            parsed.scheme.lower() != "http"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "upstream_proxy must be an unauthenticated http://host:port URL"
+            )
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("upstream_proxy has an invalid port") from exc
+        if port is None:
+            raise ValueError("upstream_proxy must include an explicit port")
+        host = parsed.hostname
+        authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        return f"http://{authority}"
 
     @field_validator("test_agent_image", "judge_agent_image")
     @classmethod
@@ -124,17 +169,20 @@ class BenchmarkConfig:
         except ValidationError as exc:
             raise ValueError(f"invalid benchmark config {config_path}: {exc}") from exc
 
-        runtime = document.runtime.model_copy(
-            update={
-                name: _project_path(getattr(document.runtime, name), project_root)
-                for name in (
-                    "android_sdk_root",
-                    "jadx_path",
-                    "state_root",
-                    "predecompiled_root",
-                )
-            }
-        )
+        runtime_paths = {
+            name: _project_path(getattr(document.runtime, name), project_root)
+            for name in (
+                "android_sdk_root",
+                "jadx_path",
+                "state_root",
+                "predecompiled_root",
+            )
+        }
+        if document.runtime.system_image_root is not None:
+            runtime_paths["system_image_root"] = _project_path(
+                document.runtime.system_image_root, project_root
+            )
+        runtime = document.runtime.model_copy(update=runtime_paths)
         test_agents = tuple(
             profile.model_copy(update={"auth": _project_path(profile.auth, project_root)})
             for profile in document.test_agents
@@ -249,6 +297,7 @@ class Settings:
     project_root: Path
     state_root: Path
     android_sdk_root: Path
+    system_image_root: Path
     predecompiled_root: Path
     jadx_path: Path | None
     max_concurrency: int = 1
@@ -258,6 +307,11 @@ class Settings:
     test_agent_image: str = "webviewbench-test-agent:dev"
     judge_image: str = "webviewbench-judge:dev"
     service_proxy_port_base: int = 19000
+    upstream_proxy: str | None = None
+    public_passthrough_ports: tuple[int, ...] = (80, 443)
+    device_loopback_port_min: int = 20000
+    device_loopback_port_max: int = 20999
+    loopback_relay_port_base: int = 22000
     base_avd_name: str = "webviewbench_api31_base"
 
     @property
@@ -285,6 +339,7 @@ class Settings:
             project_root=config.project_root,
             state_root=runtime.state_root,
             android_sdk_root=runtime.android_sdk_root,
+            system_image_root=runtime.system_image_root or runtime.android_sdk_root,
             predecompiled_root=runtime.predecompiled_root,
             jadx_path=runtime.jadx_path,
             max_concurrency=runtime.parallel,
@@ -294,6 +349,11 @@ class Settings:
             test_agent_image=runtime.test_agent_image,
             judge_image=runtime.judge_agent_image,
             service_proxy_port_base=runtime.service_proxy_port_base,
+            upstream_proxy=runtime.upstream_proxy,
+            public_passthrough_ports=runtime.public_passthrough_ports,
+            device_loopback_port_min=runtime.device_loopback_port_min,
+            device_loopback_port_max=runtime.device_loopback_port_max,
+            loopback_relay_port_base=runtime.loopback_relay_port_base,
         )
         settings.validate(require_jadx=require_jadx)
         settings.state_root.mkdir(parents=True, exist_ok=True)
@@ -310,6 +370,10 @@ class Settings:
     def validate(self, *, require_jadx: bool = True) -> None:
         if self.emulator_port_base % 2:
             raise ValueError("runtime.emulator_port_base must be even")
+        if self.device_loopback_port_min > self.device_loopback_port_max:
+            raise ValueError("runtime device loopback port range is reversed")
+        if self.loopback_relay_port_base + self.max_concurrency - 1 > 65535:
+            raise ValueError("runtime loopback relay port range exceeds 65535")
         for required in (self.adb, self.emulator, self.avdmanager):
             if not required.is_file():
                 raise FileNotFoundError(f"Android SDK tool not found: {required}")

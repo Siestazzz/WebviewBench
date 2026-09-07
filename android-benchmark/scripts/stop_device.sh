@@ -1,12 +1,23 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-WEBVIEWBENCH_ROOT="/home/d3008/phy/workspace/WebViewGPT/WebViewBench"
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+WEBVIEWBENCH_ROOT="$(cd "$PROJECT_ROOT/.." && pwd)"
 RUNTIME_ROOT="$WEBVIEWBENCH_ROOT/android-runtime"
-TOOLS_SDK="${ANDROID_TOOLS_SDK:-/home/d3008/phy/workspace/languages/Android/Sdk}"
+if [ -f "$PROJECT_ROOT/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$PROJECT_ROOT/.env"
+  set +a
+fi
+TOOLS_SDK="${ANDROID_TOOLS_SDK:-${ANDROID_SDK_ROOT:-}}"
+[ -n "$TOOLS_SDK" ] || { echo "错误：请在 $PROJECT_ROOT/.env 配置 ANDROID_SDK_ROOT" >&2; exit 1; }
+[ -n "${WEBVIEWBENCH_DATA_ROOT:-}" ] || { echo "错误：请在 $PROJECT_ROOT/.env 配置 WEBVIEWBENCH_DATA_ROOT" >&2; exit 1; }
 ADB="$TOOLS_SDK/platform-tools/adb"
-AVD_HOME="$RUNTIME_ROOT/avds/instances"
-STATE_ROOT="$RUNTIME_ROOT/state"
+AVD_HOME="$WEBVIEWBENCH_DATA_ROOT/avds/instances"
+STATE_ROOT="$WEBVIEWBENCH_DATA_ROOT/manual-device-state"
 RUNS_ROOT="$STATE_ROOT/runs"
 LOCKS_ROOT="$STATE_ROOT/locks"
 DELETE=0
