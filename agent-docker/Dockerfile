@@ -37,6 +37,11 @@ RUN curl --fail --location --retry 3 \
 # time. Versions are pinned by the built image digest in a real benchmark run.
 RUN npm install --global @anthropic-ai/claude-code @openai/codex @qodercn-ai/qoderclicn
 
+# Process tools and a DEX disassembler for analysis when JADX cannot recover Java.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends procps libsmali-java \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN useradd --create-home --uid 10001 --shell /bin/bash agent \
     && mkdir -p /workspace/submission /evidence /logs /state/home \
     && chown -R agent:agent /workspace /evidence /logs /state

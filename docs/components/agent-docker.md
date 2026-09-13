@@ -20,7 +20,7 @@ docker build --target judge -t webviewbench-judge:dev .
 ```
 
 公共 runtime 包含 Node 22、Python 3.11.9、ADB client、JADX 1.5.1 / Java 17、curl、jq、
-ripgrep、git，以及 Codex CLI、Qoder CN CLI 和 Claude Code。没有 Android SDK 或 Emulator。
+ripgrep、git、procps（ps/pgrep/pkill）、baksmali（Debian 包 libsmali-java），以及 Codex CLI、Qoder CN CLI 和 Claude Code。没有 Android SDK 或 Emulator。
 Python 与 JADX 版本由构建参数控制；npm 安装的 Agent CLI 未指定固定版本，复现实验时应
 记录并使用已构建镜像的 digest。
 
@@ -139,5 +139,5 @@ docker run --rm --entrypoint /usr/local/bin/agent-entrypoint \
 ```
 
 Judge 自检必须覆盖 entrypoint，否则会先尝试执行 start.sh。自检不需要 prompt 或凭据，
-检查三个 Agent CLI、ADB、JADX、精确 Python 3.11.9 及所需标准库、workspace 读写；不验证
+检查三个 Agent CLI、ADB、JADX、baksmali、procps、精确 Python 3.11.9 及所需标准库、workspace 读写；不验证
 模型 API、KVM、设备或完整 benchmark 流程。

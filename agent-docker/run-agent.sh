@@ -217,6 +217,14 @@ Work inside /workspace. First decompile the APK yourself with jadx, for example:
   jadx -d /workspace/decompiled /input/app.apk
 If jadx is too slow or fails, inspect the package with `unzip -l /input/app.apk`
 and `file /input/app.apk` (both are on PATH) and continue from the manifest/resources.
+If JADX cannot recover a relevant class or method, inspect its smali with the
+installed baksmali. List DEX entries with `baksmali list dex /input/app.apk`, then
+run `baksmali disassemble /input/app.apk/classes.dex -o /workspace/smali/classes`.
+For multidex APKs, use classes2.dex, classes3.dex, etc. and separate output directories.
+Use `baksmali list classes /input/app.apk/classes.dex` to locate classes and add
+`--classes "Lcom/example/Target;"` to disassemble only the relevant class.
+procps tools (`ps`, `pgrep`, `pkill`, `top`, `free`) are available for your own task
+processes; keep the Agent runtime running. No package download is needed.
 
 Then determine and explain the APK primary purpose. Base the explanation on concrete
 evidence: package name, app label, declared activities/permissions, resources, and

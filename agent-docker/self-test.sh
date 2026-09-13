@@ -10,6 +10,15 @@ adb version
 echo '== jadx =='
 jadx --version
 
+echo '== baksmali =='
+baksmali --version
+
+echo '== procps =='
+ps --version
+pgrep --version
+pkill --version
+ps -p "$$" -o pid=,comm=
+
 echo '== python3 =='
 python3 --version
 test "$(python3 --version)" = "Python 3.11.9"
