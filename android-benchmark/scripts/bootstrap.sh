@@ -11,6 +11,7 @@ python3 -m pip install --upgrade --target "$DEPS_DIR" \
   'pydantic>=2.9,<3' \
   'PyYAML>=6,<7' \
   'uvicorn>=0.30,<1' \
+  'h11>=0.16,<1' \
   'pytest>=8,<9'
 
 echo "Project dependencies ready: $DEPS_DIR"

@@ -1,0 +1,4 @@
+version: 1
+entrypoint: ./start.sh
+port: 8080
+device_loopback_port: 20080

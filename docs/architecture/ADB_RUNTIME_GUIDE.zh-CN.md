@@ -353,12 +353,14 @@ webviewbench loopback 20080 8080
 AVD 127.0.0.1:20080
   -> adb reverse
   -> host 127.0.0.1:<loopback_relay_port_base + slot>
-  -> run-scoped TCP relay
+  -> run-scoped HTTP/HTTPS 审计代理（TLS 由平台终止）
   -> 当前 Test/Judge 容器:8080
 ```
 
 Test submission 只持久化 device/service 两个端口；FINAL 会在新 AVD 和新 Judge 容器上重新解析
-目标地址并创建 relay，不保存或复用 PRACTICE 的容器 IP。
+目标地址并创建审计代理，不保存或复用 PRACTICE 的容器 IP。同一端口支持 HTTP 与 HTTPS，
+容器 backend 使用 HTTP；安装 run CA 时可能重启设备。此变化只影响注册的 loopback
+映射，ADB 协议代理和模型出网 TCP relay 不变。
 
 ## 9. `webviewbench final` 时 ADB 如何撤权
 

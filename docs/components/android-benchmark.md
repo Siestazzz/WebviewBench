@@ -62,7 +62,8 @@ entrypoint: ./start.sh
 operations, readiness waits, effects, and any background-process lifetime. The
 platform runs it from `/workspace/submission`, waits for it to exit or time out,
 and does not perform a service health wait. If `port` is present, the HTTPS
-proxy is pointed at the Judge container before the script starts.
+proxy is pointed at the Judge container after container startup, concurrently with
+the script; routing is not guaranteed to precede the script's first instruction.
 
 When an APK must call a service through AVD `127.0.0.1`, Test first starts the
 service and requests one controlled mapping:
@@ -72,6 +73,11 @@ webviewbench loopback 20080 8080
 ```
 
 The submission then declares `device_loopback_port: 20080` and `port: 8080`.
+The container service speaks HTTP. The device may use HTTP or HTTPS on the same
+loopback port; the platform terminates TLS with a trusted run certificate and
+audits every HTTP/1 request. CA installation can reboot the device. Request audit
+contains only registered domains and this mapping, not public passthrough traffic.
+Raw TCP and TLS passthrough are not provided by this HTTP/HTTPS mapping.
 Freeze rejects a mismatch. Judge recreates the mapping to its new container on
 the fresh FINAL AVD; no PRACTICE relay process or container address is reused.
 
@@ -221,3 +227,23 @@ relations, `SUBMITTED` cleanup, Test/Judge mounts, FINAL isolation, optional por
 routing, and start failure/timeout recording. Real APK acceptance is performed
 separately with `test --smoke`, delayed `judge --batch`, repeated Judge attempts,
 and `run --smoke`.
+
+## No-agent HTTP/HTTPS audit smoke
+
+The fixed integration fixture uses the Test/Judge images with their model entrypoints
+bypassed (Judge sets RUN_JUDGE=0). It requires Docker/KVM and the first sample's
+preinstalled AVD; it neither calls a model nor mounts model credentials.
+
+```bash
+python3 scripts/integration-http-audit-smoke.py \
+  --config benchmark.yaml \
+  --state-root /absolute/path/to/isolated-http-audit-smoke-state
+```
+
+Defaults reserve emulator 5620, ADB server 15270, service proxy 19770 and loopback
+proxy 22770. Choose other ports with the script options if these are occupied.
+The smoke copies the source AVD, verifies HTTP/HTTPS GET/POST and connection reuse
+for registered domains and localhost, checks audit filtering and ADB isolation,
+freezes the submission, creates an independent fresh FINAL, and replays start.sh
+without a Judge model. It retains smoke-result.json and per-run evidence while
+cleaning its live containers, processes and networks.

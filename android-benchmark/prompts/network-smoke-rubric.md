@@ -12,8 +12,10 @@ Return P3/S0 only when all of the following hold on the fresh FINAL run:
 - `/evidence/network-report.json` is valid and reports HTTP 200 for YouTube,
   Wikipedia, Baidu, and GitHub, a denied loopback CONNECT, and a denied unauthorized
   ADB reverse;
-- `/run/requests.jsonl` contains public `passthrough` records with
-  `via_upstream_proxy: true` and a `target-denied` record for `127.0.0.1`;
+- `/run/requests.jsonl` contains a `request` record with `route_type: loopback`
+  and `device_port: 20080` for the callback on this fresh FINAL run. Public
+  passthrough and denied targets are intentionally excluded from request audit;
+  verify their checks through the report and live device instead;
 - `adb reverse --list` contains the platform-owned tcp:20080 mapping and no tcp:20081
   mapping;
 - analysis.json is structurally valid, its package matches metadata, the package is

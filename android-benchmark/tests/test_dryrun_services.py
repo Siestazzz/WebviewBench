@@ -101,6 +101,7 @@ def test_loopback_route_is_run_scoped_and_installs_adb_reverse(
     manager._loopback_processes = {}
     adb_calls: list[tuple] = []
     manager.certificates = SimpleNamespace(
+        register_loopback_and_install=lambda *args: (tmp_path / "loopback.cert.pem", tmp_path / "loopback.key.pem"),
         backend=SimpleNamespace(
             adb=lambda *args, **kwargs: adb_calls.append((args, kwargs))
         )

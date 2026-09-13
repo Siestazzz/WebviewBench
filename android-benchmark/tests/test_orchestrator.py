@@ -45,3 +45,68 @@ def test_device_allocation_does_not_retry_data_validation_error() -> None:
     with pytest.raises(DeviceError, match="hash does not match"):
         orchestrator._allocate_device("run", 0, SimpleNamespace())
     assert calls == 1
+
+
+@pytest.mark.parametrize("install_fails", [False, True])
+def test_loopback_only_final_installs_ca_before_submission_and_cleans_failures(tmp_path, install_fails):
+    import json
+    from contextlib import nullcontext
+    from webviewbench.certificates import CertificateError
+    from webviewbench.models import RunPhase
+
+    calls = []
+    source = tmp_path / "runs/source"
+    judge = tmp_path / "runs/judge"
+    source.mkdir(parents=True)
+    judge.mkdir()
+    (source / "submission-context.json").write_text(json.dumps({
+        "domains": [], "loopback": {"device_port": 20080, "service_port": 8080}}))
+    run = {"run_kind": "judge", "phase": RunPhase.QUEUED, "slot": 0, "attempt": 1}
+    state = SimpleNamespace(
+        get_run=lambda identity: run if identity == "judge" else {"phase": RunPhase.SUBMITTED},
+        set_device=lambda identity, device: calls.append("clear-device" if device is None else "set-device"),
+        transition=lambda identity, phase, **kwargs: run.update(phase=phase),
+    )
+    device = SimpleNamespace(docker_network="network", asdict=lambda: {})
+    orchestrator = object.__new__(Orchestrator)
+    orchestrator.settings = SimpleNamespace(state_root=tmp_path)
+    orchestrator.state = state
+    orchestrator._run_lock = lambda identity: nullcontext()
+    orchestrator._allocate_device = lambda *args: device
+    orchestrator.devices = SimpleNamespace(adb=lambda *args: calls.append("device-log"),
+        destroy=lambda *args: calls.append("destroy"), remove_network=lambda *args: calls.append("remove-network"))
+    orchestrator.services = SimpleNamespace(
+        _validate_submission=lambda path: {"port": 8080, "device_loopback_port": 20080},
+        start_proxy=lambda *args: calls.append("start-proxy"), cleanup=lambda *args: calls.append("cleanup"))
+
+    def install(*args):
+        calls.append("install-ca")
+        if install_fails:
+            raise CertificateError("CA install failed")
+
+    orchestrator.certificates = SimpleNamespace(register_loopback_and_install=install)
+    orchestrator._rubric_for = lambda task: tmp_path / "rubric.md"
+    orchestrator._read_start_execution = lambda evidence: {"exit_code": 0}
+    result = SimpleNamespace(judge={})
+    result.asdict = lambda: {"judge": result.judge}
+    orchestrator.agent_judge = SimpleNamespace(prepare_judge_input=lambda *args, **kwargs: None,
+                                              finalize=lambda *args: result)
+
+    def replay(*args, **kwargs):
+        assert "install-ca" in calls
+        calls.append("replay")
+        return {"exit_code": 0}
+
+    orchestrator.agents = SimpleNamespace(run_judge=replay)
+    arguments = dict(judge_provider="claude", judge_model="unused", judge_reasoning_effort="",
+                     judge_timeout=60, credentials=None, codex_auth=None)
+    if install_fails:
+        with pytest.raises(CertificateError):
+            orchestrator.grade_submission("judge", "source", SimpleNamespace(), **arguments)
+        assert "replay" not in calls
+        assert run["phase"] == RunPhase.FAILED
+    else:
+        orchestrator.grade_submission("judge", "source", SimpleNamespace(), **arguments)
+        assert calls.index("install-ca") < calls.index("replay")
+        assert run["phase"] == RunPhase.COMPLETED
+    assert calls[-4:] == ["cleanup", "destroy", "remove-network", "clear-device"]

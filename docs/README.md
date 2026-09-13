@@ -25,6 +25,8 @@
 ## 组件与运维
 
 - [Android benchmark](components/android-benchmark.md)
+- [Test Agent 运行环境、可见输入与完整提示词](components/test-agent.md)
+- [Judge Agent 运行环境、可见输入与完整提示词](components/judge-agent.md)
 - [Test/Judge Agent 镜像](components/agent-docker.md)
 - [远程 Android 模拟器](components/android-runtime.md)
 - [Android 12 AVD 镜像构建](components/android-runtime-tools.md)

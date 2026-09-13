@@ -27,10 +27,13 @@ def test_load_prompt_missing_file_raises(tmp_path: Path) -> None:
 def test_shipped_prompt_files_render() -> None:
     for name in (
         "agent-base", "agent-judge", "agent-apk-smoke", "agent-network-smoke",
-        "agent-service", "judge", "task-agent-judge", "task-apk-smoke",
-        "task-network-smoke", "apk-smoke-rubric", "network-smoke-rubric",
+        "agent-service", "judge", "judge-smoke", "task-agent-judge", "task-agent-judge-exp",
+        "task-apk-smoke", "task-network-smoke", "apk-smoke-rubric",
+        "network-smoke-rubric", "rubric.en",
     ):
-        rendered = load_prompt(PROJECT_ROOT, name, timeout_seconds=60, retry_note="")
+        rendered = load_prompt(
+            PROJECT_ROOT, name, timeout_seconds=60, rubric="RUBRIC"
+        )
         assert "{{" not in rendered
         assert rendered.strip()
 

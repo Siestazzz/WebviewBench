@@ -12,7 +12,7 @@ def install_prompts(project_root: Path) -> None:
     prompts = project_root / "prompts"
     prompts.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).resolve().parents[1] / "prompts"
-    for name in ("agent-base.md", "agent-judge.md", "agent-service.md"):
+    for name in ("agent-base.md", "agent-judge.md", "agent-service.md", "rubric.en.md"):
         (prompts / name).write_text((source / name).read_text(encoding="utf-8"), encoding="utf-8")
 
 

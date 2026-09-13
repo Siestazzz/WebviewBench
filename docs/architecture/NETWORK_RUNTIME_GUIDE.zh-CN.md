@@ -427,17 +427,17 @@ webviewbench service PORT
 5. service_proxy 读取最新 route.json
 6. proxy 检查 domain 已注册且 backend 非空
 7. proxy 使用 run leaf cert 与 Android 完成 TLS 握手
-8. proxy 读取 TLS 内的 HTTP request headers
+8. proxy 解析 TLS 内的 HTTP/1 请求与消息边界
 9. proxy 连接 Test private IP:8080
-10. proxy 转发 headers，随后双向 relay body/response
-11. proxy 向 requests.jsonl 写入 domain、request line 和 backend
+10. proxy 流式转发 request/response body，保持客户端长连接
+11. proxy 逐请求向 requests.jsonl 写入 domain、request line、scheme 和 backend
 ```
 
-未注册域名会通过 `runtime.upstream_proxy`（若配置）或直连方式透明连接原目标，并记录
-`kind=passthrough` 和 `via_upstream_proxy`；代理不会为它签发证书或终止 TLS。
-只有“域名已经注册但 backend 为 null”时才返回 HTTP 403 并记录 `kind=denied`，避免申请域名
-在切换阶段意外泄漏到真实公网。上游代理拒绝 CONNECT 记录为 `kind=upstream-denied`；TLS、
-socket、route 解析错误记录为 `kind=error`。
+未注册域名会通过 `runtime.upstream_proxy`（若配置）或直连方式透明连接原目标；
+不写请求审计，代理不会为它签发证书或终止 TLS。
+“域名已经注册但 backend 为 null”时返回 HTTP 403，避免申请域名
+在切换阶段意外泄漏到真实公网。上游代理拒绝 CONNECT 的 `kind=upstream-denied` 诊断写入 proxy console；TLS、
+socket、route 解析错误同样写入 proxy console 诊断日志，不进入 requests.jsonl。
 
 上游代理必须在统一 YAML 中显式配置，不从 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量隐式继承：
 
@@ -454,7 +454,7 @@ runtime:
 或运行状态；需要认证的上游应通过本机无认证 relay 暴露给 benchmark。
 
 公网 ACL 会拒绝 loopback、私网、链路本地、CGNAT、保留地址和不在白名单中的端口，并记录
-`kind=target-denied`。使用上游代理时，CONNECT/HTTP 也发送到已校验的公网 IP，同时保留原始
+`kind=target-denied` 到 proxy console，不写请求审计。使用上游代理时，CONNECT/HTTP 也发送到已校验的公网 IP，同时保留原始
 TLS SNI 或 `Host`，避免上游再次解析域名后绕过本地地址检查。普通 HTTP 会剥离
 `Proxy-Authorization`、`Proxy-Connection` 和其他 hop-by-hop 头，并强制单请求连接关闭；
 因此 keep-alive 的后续请求不会未经解析地穿过代理。
@@ -470,7 +470,9 @@ webviewbench loopback 20080 8080
 ```
 
 平台只允许 `device_loopback_port_min..device_loopback_port_max` 内一个映射，并通过可信宿主
-ADB 创建 `AVD tcp:20080 -> host run-scoped relay -> 当前容器 tcp:8080`。提交清单同时声明
+ADB 创建 `AVD tcp:20080 -> host run-scoped HTTP/HTTPS 审计入口 -> 当前容器 HTTP tcp:8080`。
+同一设备端口支持 HTTP 与 HTTPS；TLS 由平台使用包含 loopback IP SAN 的 run 证书终止，
+安装 CA 可能重启设备。公共 `tcp_relay.py` 和 ADB 代理保持独立。提交清单同时声明
 `device_loopback_port: 20080` 和 `port: 8080`；冻结时二者必须与 PRACTICE 注册一致，延迟 Judge
 再在全新 FINAL AVD/容器上按持久化端口重建，绝不持久化旧容器 IP 或 relay 进程。
 
@@ -585,25 +587,26 @@ pcap，只是应用层路由审计。
 .state/runs/<run-id>/service/requests.jsonl
 ```
 
-五类记录：
+只记录 Agent 已注册入口的 HTTP/1 请求（包含请求头与正文）：
 
-```text
-passthrough 未申请域名已通过配置的上游代理或直连原始 host:port；HTTPS 内容不解密
-denied  已申请域名的 backend 为空
-upstream-denied 上游代理拒绝未申请域名的 CONNECT
-request 已完成 TLS，并成功连接 backend；记录请求行和 backend
-error   socket、TLS、header 或 route 处理异常
-```
+- `kind=request, route_type=domain`：已注册域名的 HTTP 或 HTTPS 请求。
+- `kind=request, route_type=loopback`：注册 loopback 端口的 HTTP 或 HTTPS 请求。
+
+每条包含 timestamp、scheme、authority、method、path、request line 和 backend，loopback
+还包含 device_port。记录表示平台已连接 backend 并开始转发，不表示响应成功或漏洞成功。
+未注册公网流量不写审计；拒绝、TLS 和协议错误进入独立 console 诊断日志。
 
 `webviewbench requests` 默认读取尾部最多 200 条，内部接口上限 1000 条。Judge 若发现该文件，
 会只读挂载到 `/run/requests.jsonl`。
 
 当前审计不是抓包系统：
 
-- 不保存完整 request/response body；
+- 保存请求正文（单次请求上限 100 MiB），不保存响应正文；
 - 不记录所有 TCP 字节；
 - 不观察绕过 proxy 的 Android 网络；
 - 不替代 FINAL 设备上的独立行为验证。
+
+请求记录的 `headers` 是保留重复项的原始请求头列表；`body` 按 `body_encoding`（UTF-8 或 Base64）解码，`body_bytes` 为捕获字节数，`body_complete` 表示正文是否完整，`trailers` 保存分块请求尾部头。正文去除 HTTP 分块传输帧，不解压 Content-Encoding；响应内容和升级后的 WebSocket 数据不记录。
 
 ## 15. 当前网络安全边界
 
@@ -765,7 +768,9 @@ run gateway:8070  Test control API
 | ADB gateway | `android-benchmark/webviewbench/adb_proxy.py` |
 | Android proxy 与 adb reverse | `android-benchmark/webviewbench/device.py` |
 | Test/Judge 网络连接和模型 proxy relay | `android-benchmark/webviewbench/agent.py` |
-| TCP relay | `android-benchmark/webviewbench/tcp_relay.py` |
+| 模型出网 TCP relay | `android-benchmark/webviewbench/tcp_relay.py` |
+| loopback HTTP/HTTPS 审计入口 | `android-benchmark/webviewbench/loopback_proxy.py` |
+| HTTP/1 转发与请求审计 | `android-benchmark/webviewbench/http_audit.py` |
 | Test 控制 API | `android-benchmark/webviewbench/control_server.py` |
 | 域名、backend route、宿主 probe | `android-benchmark/webviewbench/services.py` |
 | CONNECT、TLS 终止和请求审计 | `android-benchmark/webviewbench/service_proxy.py` |

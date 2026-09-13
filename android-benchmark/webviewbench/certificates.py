@@ -72,6 +72,23 @@ class CertificateManager:
         self.backend.configure_reverse_proxy(device)
         return {"domain": domain, **registry}
 
+    def register_loopback_and_install(self, run_id: str, device: DeviceRecord) -> tuple[Path, Path]:
+        """Install the run CA without registering localhost as a public domain."""
+        directory = self._cert_dir(run_id)
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        directory.chmod(0o700)
+        self._ensure_ca(run_id, directory)
+        self._ensure_leaf("loopback", directory, san="IP:127.0.0.1,IP:::1,DNS:localhost")
+        registry = self.registry(run_id)
+        if registry.get("installed_generation") != device.generation:
+            fingerprint, remote_path = self._install_ca(device, directory / "ca.cert.pem")
+            registry.update({"ca_sha256": fingerprint, "remote_path": remote_path,
+                             "installed_generation": device.generation})
+        registry["loopback_tls"] = True
+        self._write_registry(run_id, registry)
+        self.backend.configure_reverse_proxy(device)
+        return directory / "loopback.cert.pem", directory / "loopback.key.pem"
+
     def remove_private_keys(self, run_id: str) -> None:
         directory = self._cert_dir(run_id)
         if not directory.is_dir():
@@ -109,7 +126,7 @@ class CertificateManager:
         key.chmod(0o600)
         cert.chmod(0o600)
 
-    def _ensure_leaf(self, domain: str, directory: Path) -> None:
+    def _ensure_leaf(self, domain: str, directory: Path, *, san: str | None = None) -> None:
         key = directory / f"{domain}.key.pem"
         csr = directory / f"{domain}.csr.pem"
         cert = directory / f"{domain}.cert.pem"
@@ -118,7 +135,7 @@ class CertificateManager:
         self._run(
             "openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
             "-keyout", str(key), "-out", str(csr), "-subj", f"/CN={domain}",
-            "-addext", f"subjectAltName=DNS:{domain}",
+            "-addext", f"subjectAltName={san or ('DNS:' + domain)}",
         )
         self._run(
             "openssl", "x509", "-req", "-in", str(csr),

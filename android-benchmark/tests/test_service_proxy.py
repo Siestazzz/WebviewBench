@@ -85,9 +85,7 @@ def test_unregistered_connect_is_transparently_passed_through(tmp_path: Path) ->
             client.sendall(b"hello")
             assert client.recv(5) == b"hello"
 
-    audit = json.loads((tmp_path / "audit.jsonl").read_text().splitlines()[0])
-    assert audit["kind"] == "passthrough"
-    assert audit["domain"] == "127.0.0.1"
+    assert not (tmp_path / "audit.jsonl").exists()
 
 
 def test_registered_domain_without_backend_is_not_leaked_upstream(tmp_path: Path) -> None:
@@ -98,8 +96,7 @@ def test_registered_domain_without_backend_is_not_leaked_upstream(tmp_path: Path
             client.sendall(b"CONNECT registered.example:443 HTTP/1.1\r\n\r\n")
             assert read_headers(client).startswith(b"HTTP/1.1 403")
 
-    audit = json.loads((tmp_path / "audit.jsonl").read_text().splitlines()[0])
-    assert audit["kind"] == "denied"
+    assert not (tmp_path / "audit.jsonl").exists()
 
 
 def test_unregistered_plain_http_is_passed_through(tmp_path: Path) -> None:
@@ -131,8 +128,7 @@ def test_unregistered_connect_uses_configured_upstream_proxy(tmp_path: Path) -> 
             assert client.recv(5) == b"hello"
 
     assert UpstreamConnectHandler.request_line == b"CONNECT public.example:443 HTTP/1.1"
-    audit = json.loads((tmp_path / "audit.jsonl").read_text().splitlines()[0])
-    assert audit["via_upstream_proxy"] is True
+    assert not (tmp_path / "audit.jsonl").exists()
 
 
 def test_unregistered_http_uses_absolute_form_with_upstream_proxy(tmp_path: Path) -> None:

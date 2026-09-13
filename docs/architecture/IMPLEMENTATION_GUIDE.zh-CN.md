@@ -591,8 +591,10 @@ volumes = {
 }
 ```
 
-正式任务再追加只读 APK 和 decompile。由于 hidden metadata 和 judge-input 根本没出现在白名单，
-它们不能因路径猜测被 Test 读到。
+正式任务再追加只读 APK 和 decompile；若 metadata 的 `exp_dir` 解析到现有目录，
+还会只读挂载 `/inputs/exp`，并选择 `task-agent-judge-exp.md`。正式 Test prompt 末尾追加
+`prompts/rubric.en.md`，Judge 的 `judge.md` 也通过 `{{rubric}}` 注入同一份英文准则。
+由于 hidden metadata 和 judge-input 根本没出现在白名单，它们不能因路径猜测被 Test 读到。
 
 ### 11.2 provider secret 不是普通 bind mount
 
@@ -693,10 +695,11 @@ GET  /v1/run               → public_status
 GET  /v1/site/requests     → requests audit
 POST /v1/certificates      → install_certificate
 POST /v1/service           → register_practice_service
+POST /v1/loopback          → register_practice_loopback
 POST /v1/device/final      → enter_final
 ```
 
-容器内 `scripts/webviewbench-agent` 只是把五个子命令翻译成这些 HTTP 请求。它使用
+容器内 `scripts/webviewbench-agent` 只是把六个子命令翻译成这些 HTTP 请求。它使用
 `curl --fail-with-body`，所以 409/500 会把错误 body 返回给 Agent，便于修 submission 后重试。
 
 final endpoint 对已经进入 FINAL 的重复请求返回当前 public status，具备有限幂等性；其他
@@ -774,7 +777,9 @@ upstream = socket.create_connection((backend["host"], backend["port"]))
 
 随后把解密后的 HTTP 请求转发到 submission service，并记录 domain、请求行和 backend。
 未注册域名先经过公网地址及端口 ACL，再通过显式上游代理或宿主直连并记录
-`kind=passthrough`；loopback、私网、链路本地等危险目标记录 `kind=target-denied` 并返回 403。
+未注册请求不写 requests.jsonl；loopback、私网、链路本地等危险目标仍返回 403，
+`kind=target-denied` 只写 proxy console。注册 loopback 使用独立的 loopback_proxy.py，
+通过 http_audit.py 解析 HTTP/1、终止 TLS 并逐请求写同一审计，backend 固定为 run 容器 HTTP 服务。
 已注册但 backend 为空时仍直接 403，防止切换期间回退到真实公网。
 
 明文 HTTP 转发会把 absolute-form 改为 origin-form，读取 `Content-Length` body，剥离代理专用
@@ -911,6 +916,7 @@ if [[ ! -f /evidence/execution.json ]]; then
   jq ... >/evidence/execution.json
 fi
 
+cd /judge-output
 exec /usr/local/bin/agent-entrypoint
 ```
 

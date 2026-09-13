@@ -263,6 +263,8 @@ class Orchestrator:
             evidence = run_root / "evidence"
             manifest = self.services._validate_submission(run_root / "submission")
             try:
+                if manifest.get("device_loopback_port") is not None:
+                    self.certificates.register_loopback_and_install(run_id, device)
                 if task.uses_agent_judge:
                     if judge_provider != "codex" and credentials is None:
                         raise ValueError("judge credentials path is required")
@@ -396,6 +398,9 @@ class Orchestrator:
                 self.services.start_proxy(judge_run_id, int(judge_run["slot"]))
                 for domain in context.get("domains", []):
                     self.services.register_domain(judge_run_id, device, str(domain))
+                if manifest.get("device_loopback_port") is not None:
+                    # Installing the CA may reboot FINAL; do it before start.sh.
+                    self.certificates.register_loopback_and_install(judge_run_id, device)
                 self.state.transition(judge_run_id, RunPhase.GRADING)
                 evidence = judge_root / "evidence"
                 evidence.mkdir(parents=True, exist_ok=True)

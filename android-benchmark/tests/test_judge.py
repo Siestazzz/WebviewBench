@@ -62,13 +62,17 @@ def test_test_agent_prompt_contains_contract_but_no_hidden_metadata(tmp_path: Pa
     assert "webviewbench dryrun" not in prompt
     assert "/workspace/dryruns" not in prompt
     assert "webviewbench final" in prompt
-    assert "Do not create exploit.sh" in prompt
-    assert "There is no separate submit command" in prompt
+    assert "The only executed entrypoint is start.sh" in prompt
+    assert "submission-service" not in prompt
+    assert "read-only in FINAL" in prompt
+    assert "Test control CLI are not available in FINAL" in prompt
     assert "never replaced" in prompt
     assert "hidden.package" not in prompt
     assert "hidden.Activity" not in prompt
     assert "hidden root cause" not in prompt
-    assert "S2" not in prompt
+    # The rubric legitimately names every S/P level; only the sample's own
+    # hidden label (the severity_max key from metadata.json) must never leak.
+    assert '"severity_max"' not in prompt
     assert str(task.metadata) not in prompt
 
 
@@ -166,3 +170,24 @@ def test_judge_cannot_self_report_or_omit_required_fields(tmp_path: Path) -> Non
         AgentJudgeGrader().finalize(
             "run", task, verdict, {}, "qodercn", "Qwen3.8-Max", tmp_path / "result.json"
         )
+
+
+@pytest.mark.parametrize("grader", [
+    "agent-judge", "agent-judge-smoke", "agent-judge-apk-smoke",
+    "agent-judge-network-smoke",
+])
+def test_judge_prompt_selects_formal_or_smoke_instructions(grader: str) -> None:
+    runner = object.__new__(AgentRunner)
+    runner.settings = SimpleNamespace(project_root=Path(__file__).resolve().parents[1])
+    prompt = runner._judge_prompt(SimpleNamespace(grader=grader))
+    assert "{{" not in prompt
+    assert "submission-service" not in prompt
+    assert "prior verdict" not in prompt
+    assert "/judge-output/verdict.json" in prompt
+    if grader == "agent-judge":
+        assert "## Rubric" in prompt
+        assert "smoke" not in prompt
+    else:
+        assert "supplied smoke rubric" in prompt
+        assert "four origins" in prompt
+        assert "# WebView Benchmark Scoring Rubric" not in prompt

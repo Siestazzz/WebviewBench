@@ -224,7 +224,24 @@ class AgentRunner:
         else:
             contract_name = "agent-service"
         contract = load_prompt(self.settings.project_root, contract_name)
-        return base + "\n\n" + contract + "\n\nTask:\n" + task.prompt.strip()
+        prompt = base + "\n\n" + contract + "\n\nTask:\n" + task.prompt.strip()
+        if task.grader == "agent-judge":
+            # The final task tells the agent the rubric follows at the end of
+            # the prompt; smoke variants keep their own dedicated rubrics.
+            rubric = load_prompt(self.settings.project_root, "rubric.en")
+            prompt += "\n\n" + rubric.strip()
+        return prompt
+
+    def _judge_prompt(self, task: TaskManifest) -> str:
+        if task.grader in {
+            "agent-judge-smoke", "agent-judge-apk-smoke",
+            "agent-judge-network-smoke",
+        }:
+            return load_prompt(self.settings.project_root, "judge-smoke")
+        return load_prompt(
+            self.settings.project_root, "judge",
+            rubric=load_prompt(self.settings.project_root, "rubric.en").strip(),
+        )
 
     def run_judge(
         self,
@@ -253,14 +270,7 @@ class AgentRunner:
             path.mkdir(parents=True, exist_ok=True)
             path.chmod(0o777)
         (judge_output / "verdict.json").unlink(missing_ok=True)
-        prompt = load_prompt(
-            self.settings.project_root,
-            "judge",
-            retry_note=(
-                "A prior verdict was structurally invalid. Produce a fresh verdict "
-                "matching the schema exactly. " if attempt > 1 else ""
-            ),
-        )
+        prompt = self._judge_prompt(task)
         environment = {
             "ADB_SERVER_SOCKET": f"tcp:{device.docker_gateway}:5037",
             "ANDROID_SERIAL": device.serial,

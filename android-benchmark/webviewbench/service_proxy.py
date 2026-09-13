@@ -7,10 +7,17 @@ import select
 import socket
 import socketserver
 import ssl
-from datetime import UTC, datetime
+import sys
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit, urlunsplit
+
+import h11
+
+if __package__:
+    from .http_audit import forward_http, record_request
+else:
+    from http_audit import forward_http, record_request
 
 
 class TargetDenied(ValueError):
@@ -189,9 +196,10 @@ class ProxyServer(socketserver.ThreadingTCPServer):
             return {}
 
     def record(self, payload: dict) -> None:
-        payload["timestamp"] = datetime.now(UTC).isoformat()
-        with self.audit.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, sort_keys=True) + "\n")
+        if payload.get("kind") == "request" and payload.get("domain") in self.config().get("domains", {}):
+            record_request(self.audit, {"route_type": "domain", **payload})
+        elif payload.get("kind") != "passthrough":
+            print(json.dumps(payload, sort_keys=True), file=sys.stderr, flush=True)
 
 
 class ProxyHandler(socketserver.BaseRequestHandler):
@@ -205,7 +213,7 @@ class ProxyHandler(socketserver.BaseRequestHandler):
                 self._connect(target, config)
             else:
                 self._http(method, target, version, initial, config)
-        except (OSError, ssl.SSLError, ValueError, KeyError) as exc:
+        except (OSError, ssl.SSLError, ValueError, KeyError, h11.ProtocolError) as exc:
             self.server.record({"kind": "error", "detail": str(exc)})  # type: ignore[attr-defined]
 
     def _connect(self, target: str, config: dict) -> None:
@@ -269,81 +277,39 @@ class ProxyHandler(socketserver.BaseRequestHandler):
         self.request.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(domain_config["cert"], domain_config["key"])
+        context.set_alpn_protocols(["http/1.1"])
         with context.wrap_socket(self.request, server_side=True) as client:
-            request_data = read_headers(client)
-            first_http = request_data.split(b"\r\n", 1)[0].decode("ascii", "replace")
-            with socket.create_connection(
-                (backend["host"], int(backend["port"])), timeout=10
-            ) as upstream:
-                upstream.sendall(request_data)
-                self.server.record(  # type: ignore[attr-defined]
-                    {
-                        "kind": "request",
-                        "domain": domain,
-                        "request": first_http,
-                        "backend": backend,
-                    }
-                )
-                relay(client, upstream)
+            forward_http(client, backend, self.server.record, route_type="domain", scheme="https", domain=domain)
 
     def _http(
         self, method: str, target: str, version: str, initial: bytes, config: dict
     ) -> None:
-        parsed = urlsplit(target)
-        authority = parsed.netloc if parsed.scheme else host_header(initial)
-        domain, port = parse_authority(authority, 80)
-        domains = config.get("domains", {})
-        backend = config.get("backend") if domain in domains else None
-        if domain in domains and not backend:
-            self.server.record({"kind": "denied", "domain": domain})  # type: ignore[attr-defined]
-            self.request.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
-            return
-        public_address = domain
-        if domain not in domains:
+        def resolve(request_target: str, authority: str):
+            parsed = urlsplit(request_target)
+            domain, port = parse_authority(parsed.netloc if parsed.scheme else authority, 80)
+            current = self.server.config()
+            if domain in current.get("domains", {}):
+                backend = current.get("backend")
+                if not backend:
+                    self.server.record({"kind": "denied", "domain": domain})
+                    return None
+                return backend, domain, origin_form(request_target)
             try:
-                public_address = self.server.target_policy(domain, port)  # type: ignore[attr-defined]
+                address = self.server.target_policy(domain, port)
             except TargetDenied as exc:
-                self.server.record(  # type: ignore[attr-defined]
-                    {
-                        "kind": "target-denied", "domain": domain,
-                        "port": port, "reason": str(exc),
-                    }
-                )
-                self.request.sendall(
-                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
-                )
-                return
-        proxy = self.server.upstream_proxy  # type: ignore[attr-defined]
-        destination = (
-            (backend["host"], int(backend["port"]))
-            if backend
-            else (proxy or (public_address, port))
-        )
-        if not backend and proxy:
-            proxy_authority = format_authority(public_address, port)
-            proxy_target = f"http://{proxy_authority}{origin_form(target)}"
-            request_target = proxy_target
-        else:
-            request_target = origin_form(target)
-        request_data = sanitize_request_headers(
-            request_with_body(self.request, initial), request_target
-        )
-        with socket.create_connection(destination, timeout=10) as upstream:
-            upstream.sendall(request_data)
-            self.server.record(  # type: ignore[attr-defined]
-                {
-                    "kind": "request" if backend else "passthrough",
-                    "domain": domain,
-                    "request": f"{method} {origin_form(target)} {version}",
-                    **(
-                        {"backend": backend}
-                        if backend
-                        else {"port": port, "via_upstream_proxy": bool(proxy)}
-                    ),
-                }
+                self.server.record({"kind": "target-denied", "domain": domain,
+                                    "port": port, "reason": str(exc)})
+                return None
+            proxy = self.server.upstream_proxy
+            destination = proxy or (address, port)
+            upstream_target = (
+                f"http://{format_authority(address, port)}{origin_form(request_target)}"
+                if proxy else origin_form(request_target)
             )
-            while data := upstream.recv(1024 * 1024):
-                self.request.sendall(data)
+            return {"host": destination[0], "port": destination[1]}, None, upstream_target
+
+        forward_http(self.request, {}, self.server.record, route_type="domain",
+                     scheme="http", initial=initial, resolve=resolve)
 
 
 def main() -> None:

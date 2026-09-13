@@ -65,6 +65,7 @@ class RunServiceManager:
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=self._proxy_environment(),
         )
         log.close()
         time.sleep(0.2)
@@ -164,22 +165,31 @@ class RunServiceManager:
         )
         if not address:
             raise SubmissionError(f"container {container.name} has no run-private address")
+        cert, key = self.certificates.register_loopback_and_install(run_id, device)
         host_port = self.settings.loopback_relay_port_base + device.slot
         runtime = self._runtime(run_id)
         runtime.mkdir(parents=True, exist_ok=True)
+        (runtime / "requests.jsonl").touch(exist_ok=True)
         log = (runtime / "loopback-relay.log").open("wb")
         process = subprocess.Popen(
             [
                 sys.executable,
-                str(Path(__file__).with_name("tcp_relay.py")),
+                str(Path(__file__).with_name("loopback_proxy.py")),
                 "--listen-host", "127.0.0.1",
                 "--listen-port", str(host_port),
                 "--target-host", address,
                 "--target-port", str(service_port),
+                "--device-port", str(device_port),
+                "--mode", mode,
+                "--container", container.name,
+                "--audit", str(runtime / "requests.jsonl"),
+                "--cert", str(cert),
+                "--key", str(key),
             ],
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=self._proxy_environment(),
         )
         log.close()
         time.sleep(0.2)
@@ -401,6 +411,13 @@ class RunServiceManager:
         if not path.is_file():
             return None
         return json.loads(path.read_text(encoding="utf-8"))
+
+    def _proxy_environment(self) -> dict[str, str]:
+        # Integration/API entrypoints may modify sys.path without exporting it.
+        root = getattr(self.settings, "project_root", Path(__file__).resolve().parents[1])
+        return {**os.environ, "PYTHONPATH": os.pathsep.join(
+            [str(root / ".deps"), str(root), os.environ.get("PYTHONPATH", "")]
+        )}
 
     def _runtime(self, run_id: str) -> Path:
         return self.settings.state_root / "runs" / run_id / "service"

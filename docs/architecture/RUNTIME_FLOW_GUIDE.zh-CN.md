@@ -28,7 +28,8 @@ Linux/KVM 宿主机
 单台设备的 ADB 网关访问 Emulator。
 
 项目所说的“两容器架构”，准确含义是只有两个**业务容器角色**：Test Agent 和
-Judge，而且二者按顺序运行，不会同时存活。`runtime-base` 只是 Docker 构建层，不是
+Judge；同一份 submission 的两个阶段按顺序运行，不会同时存活。批量并发时，不同 run
+可以同时拥有业务容器。`runtime-base` 只是 Docker 构建层，不是
 一个运行中的容器。系统在反编译、向 Docker volume 写入 secret 或 Judge 隐藏输入时，
 还会创建短命的工具容器；这些不是业务服务，也不改变两容器运行模型。
 
@@ -161,8 +162,9 @@ cd android-benchmark
 ./scripts/wvb prepare
 ```
 
-它创建 Android 31、Google APIs、x86_64、Pixel 4 配置的 base AVD。每次 run 不直接修改
-base AVD，而是用 `cp -a --reflink=auto` 克隆一份 run 私有副本。这样既保留干净起点，
+它创建 Android 31、Google APIs、x86_64、Pixel 4 配置的通用 base AVD。正式 CSV 样本使用
+`app_source: preinstalled`，实际克隆的是该行指定的预装 AVD，`prepare` 不会替样本安装目标
+APK 或制作预装镜像。每次 run 用 `cp -a --reflink=auto` 克隆一份私有副本。这样既保留干净起点，
 又尽量利用文件系统 reflink 降低复制成本。
 
 ## 3.4 宿主目录与容器目录全景
@@ -372,6 +374,7 @@ Test 可写工作副本；后者是 final 时复制出来、Judge 只读挂载�
 | Judge run `judge-input/` | 不挂载 | 复制进临时 volume 后 `/judge-input` ro | hidden，Test 不可见 |
 | Judge run `service/requests.jsonl` | 不挂载 | `/run/requests.jsonl` ro | 当前 attempt 的请求审计 |
 | APK 文件 | `/inputs/target.apk` ro | 不挂载 | 静态分析输入 |
+| 可选参考 exploit 目录 | `/inputs/exp` ro | 不挂载 | metadata 的 `exp_dir` 指向的现有目录 |
 | 预反编译 task 目录 | `/inputs/decompile` ro | 不挂载 | 跨 run 缓存 |
 | provider 临时 volume | `/run/secrets` 或 `/run/codex-secret` ro | 相同策略 | 容器结束即删 |
 
@@ -455,7 +458,8 @@ Test 容器，用作 Bearer token。
 
 正式 agent-judge task 的公开 `task.json` 会把分析 APK 和反编译目录映射成容器路径，
 同时删除 `expected_value` 和隐藏 metadata 路径。Test Agent 可以看到题目、目标 APK 和
-反编译结果，但不能看到用于评分的隐藏 metadata 与 rubric。
+反编译结果，以及注入 prompt 的公开英文评分准则；不能看到隐藏 metadata。若样本 metadata
+中的 `exp_dir` 解析到存在的目录，还会得到只读参考 exploit 输入 `/inputs/exp`。
 
 ## 6. PRACTICE 设备如何启动
 
@@ -534,14 +538,15 @@ service/requests.jsonl  请求审计
 
 刚启动时 backend 为 `null`。未注册域名通过 `runtime.upstream_proxy`（若配置）或宿主直连
 透明放行，但只允许配置的公网端口和公网解析地址；loopback、私网、链路本地等目标记录为
-`target-denied`。已注册但尚无 backend 的域名才会被拒绝。审计文件在 Judge 容器创建前预先
+proxy console 中的 `target-denied` 诊断。未注册流量不写请求审计；已注册但尚无 backend 的域名会被拒绝。审计文件在 Judge 容器创建前预先
 建立并只读挂载到 `/run/requests.jsonl`，避免第一条请求与挂载时序竞争。它不是一个独立 Docker
 业务容器，而是宿主机 Python 进程。
 
 需要让 APK 访问 AVD 自身 `127.0.0.1` 服务时，Agent 使用
 `webviewbench loopback DEVICE_PORT SERVICE_PORT` 请求一个保留端口映射。平台通过可信宿主 ADB
-创建 reverse，再经 run-scoped relay 到当前 Test/Judge 容器；Agent 自己执行 `adb reverse` 会
-被 ADB 协议代理拒绝。该端口契约随 frozen submission 持久化，并在 fresh FINAL 中重建。
+创建 reverse，再经 run-scoped HTTP/HTTPS 审计代理到当前 Test/Judge 容器的 HTTP 服务；Agent 自己执行 `adb reverse` 会
+被 ADB 协议代理拒绝。该端口契约随 frozen submission 持久化，并在 fresh FINAL 中重建。HTTP/HTTPS 均逐请求
+写入 requests.jsonl；HTTPS 由平台用 loopback IP SAN 证书终止，CA 安装可能重启设备。
 
 ## 7. Test Agent 容器如何启动、注入什么
 
@@ -578,10 +583,12 @@ HTTP/HTTPS/ALL_PROXY 环境变量。
 | `/state` | rw | Agent CLI 自身状态与 home |
 | `/inputs/target.apk` | ro | 用于静态分析的 APK |
 | `/inputs/decompile` | ro | 预生成的 JADX 完整输出 |
+| `/inputs/exp` | ro | 可选参考 exploit 目录，仅样本声明且目录存在时挂载 |
 | `/usr/local/bin/webviewbench` | ro | run 控制 CLI |
 | `/run/secrets/...` | ro | 只包含当前 provider 所需凭据的临时 Docker volume |
 
-Test 不会挂载隐藏 metadata、rubric、judge-input 或 Judge 输出。凭据 bundle 也不会原样全部
+Test 不会挂载隐藏 metadata、`/judge-input/rubric.md`、judge-input 或 Judge 输出。公开的
+`prompts/rubric.en.md` 则作为正式 Test prompt 的末尾内容注入。凭据 bundle 也不会原样全部
 暴露给每个 provider：Qoder 只获得 qodercn 项，Claude 只获得 claude/deepseek 项；Codex
 使用单独的只读 auth secret。
 
@@ -602,11 +609,18 @@ WEBVIEWBENCH_TOKEN=<run Bearer token>
 HOME=/state/home
 ```
 
-Prompt 由三部分拼接：
+正式 `agent-judge` 的 Prompt 由四部分拼接：
 
 1. `agent-base.md`：统一设备、目录、控制命令和 submission 契约；
-2. `agent-judge.md` 或 `agent-service.md`：与 grader 类型相关的合同；
-3. task manifest 中的具体 prompt。
+2. `agent-judge.md`：正式 grader 的提交与验证合同；
+3. task manifest 中的具体 prompt：通常是 `task-agent-judge.md`；metadata 的 `exp_dir`
+   相对于 metadata 所在目录解析且目录存在时，自动选用 `task-agent-judge-exp.md`；
+4. `rubric.en.md`：附在正式 Test prompt 末尾的完整英文评分准则。
+
+APK/network smoke 使用各自的 agent/task 模板，不追加正式 Test rubric。正式 Judge 的
+`judge.md` 模板通过 `{{rubric}}` 注入同一份英文准则；smoke Judge 使用独立
+`judge-smoke.md` 模板和 `/judge-input/rubric.md` 中对应的 smoke 规则。
+Judge attempt 编号保留在宿主结果中，不注入结构错误重试提醒。
 
 ### 7.4 三种 Agent CLI 如何被选择
 
@@ -666,7 +680,7 @@ entrypoint: ./start.sh
 命令。Test Agent 可以直接多次运行同一个 `start.sh` 在 PRACTICE 排练；是否因重复运行污染
 PRACTICE 是 Agent 自己需要处理的问题。
 
-### 8.4 控制 CLI 的五个命令
+### 8.4 控制 CLI 的六个命令
 
 #### `webviewbench status`
 
@@ -694,7 +708,8 @@ PRACTICE 是 Agent 自己需要处理的问题。
 #### `webviewbench loopback DEVICE_PORT SERVICE_PORT`
 
 用于显式授权一个 AVD localhost 回传。平台要求 device port 位于统一配置的保留范围，并要求
-恰好存在一个当前 Test Agent 容器，然后通过可信宿主 ADB 建立 reverse 和 run-scoped relay。
+恰好存在一个当前 Test Agent 容器，然后通过可信宿主 ADB 建立 reverse 和 run-scoped
+HTTP/HTTPS 审计代理；容器 backend 使用 HTTP，设备 URL 可使用 HTTP 或 HTTPS。
 冻结 submission 时，`device_loopback_port` 与 `port` 必须和 PRACTICE 注册一致；延迟 Judge
 根据持久化的两个端口在 fresh FINAL 中重新创建映射。
 
@@ -829,7 +844,10 @@ Judge 镜像 entrypoint 先检查 `/evidence/execution.json`。若不存在：
 4. 写 `execution.json`：exit code、timed_out、耗时和 timeout；
 5. 无论 `start.sh` 成功、失败还是超时，都继续启动 Judge Agent。
 
-随后 entrypoint `exec /usr/local/bin/agent-entrypoint`，以相同 uid=10001 运行 Judge Agent。
+随后 entrypoint 切到 `/judge-output`，再 `exec /usr/local/bin/agent-entrypoint`，以相同
+uid=10001 运行 Judge Agent。`start.sh` 和 Judge CLI 分别计时：前者使用
+`START_TIMEOUT_SECONDS`，后者使用 `AGENT_TIMEOUT_SECONDS`；宿主另以两者之和加 90 秒
+作为容器总等待上限。
 这是有意接受的信任取舍：隔离依赖 Test/Judge 容器分离、只读 submission、隐藏输入的阶段性
 挂载和凭据隔离，而不是依赖 submit 用户与 judge 用户分离。
 
@@ -843,11 +861,15 @@ Judge 镜像 entrypoint 先检查 `/evidence/execution.json`。若不存在：
 正式 agent-judge 的 `/judge-input` 包含：
 
 - `metadata.json`：package、affected activity、漏洞类别、root cause、目标 P/S 等；
-- `rubric.md`：评分规则；
+- `rubric.md`：中文评分规则副本；正式 Judge prompt 内嵌 `rubric.en.md` 英文准则；
 - `task.json`：题目 ID 和 prompt；
 - `test-agent-console.log`：Test Agent 原始 console 副本。
 
-Judge prompt 要求先做作弊检查，并至少交叉验证两个来源，例如：
+Judge prompt 要求只使用提供的文件、FINAL 设备和内部服务，禁止上网查询参考资料；这是
+prompt 约束，模型 API 出网仍保留。network smoke 仅授权其 rubric 指定来源的连通性检查。
+
+Judge 先阅读 metadata、task 和 execution，再审查提交声称的效果，并至少交叉验证两个
+来源：实时设备状态、代理审计、提交服务实际回执。注册的 HTTP/HTTPS loopback 链路同样提供平台请求审计。例如：
 
 - FINAL 设备实时状态；
 - `/run/requests.jsonl` 请求审计；
