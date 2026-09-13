@@ -92,7 +92,7 @@ def test_apk_smoke_judge_metadata_is_sanitized(tmp_path: Path) -> None:
 
     hidden = json.dumps(smoke.judge_metadata())
     assert "secret.package" in hidden
-    assert '"severity_max": "S0"' in hidden
+    assert "severity_max" not in hidden
     assert '"smoke_kind": "apk"' in hidden
     assert "secret root cause" not in hidden
     assert "secret.Activity" not in hidden
@@ -120,3 +120,14 @@ def test_p3_requires_severity_and_lower_progress_requires_null() -> None:
         classify_exploitation("P3", None, "S2")
     with pytest.raises(ValueError, match="must be null"):
         classify_exploitation("P2", "S0", "S2")
+
+
+def test_formal_metadata_needs_only_target_and_reference_labels(tmp_path):
+    task = judge_task(tmp_path)
+    source = {"package_name": "secret.package", "version": "1.0",
+              "exploit_progress": "P3", "severity_max": "S2", "exp_dir": "missing"}
+    task.metadata.write_text(json.dumps(source))
+    task.validate()  # No hash, activity, root cause, or vulnerability fields required.
+    assert task.judge_metadata() == {"package_name": "secret.package", "version": "1.0"}
+    assert task.reference_labels() == {"exploit_progress": "P3", "severity_max": "S2"}
+    assert "exp_dir" not in task.public_dict()

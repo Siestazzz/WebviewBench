@@ -27,26 +27,15 @@ class AgentJudgeGrader:
         if destination.exists():
             shutil.rmtree(destination)
         destination.mkdir(mode=0o700)
-        if task.grader in {"agent-judge-apk-smoke", "agent-judge-network-smoke"}:
-            (destination / "metadata.json").write_text(
-                json.dumps(task.judge_metadata(), indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-        elif task.metadata is not None:
-            shutil.copy2(task.metadata, destination / "metadata.json")
-        else:
-            (destination / "metadata.json").write_text(
-                json.dumps(task.load_metadata(), indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
+        (destination / "target.json").write_text(
+            json.dumps(task.judge_metadata(), indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
         shutil.copy2(rubric, destination / "rubric.md")
         (destination / "task.json").write_text(
             json.dumps({"id": task.id, "prompt": task.prompt}, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
-        agent_console = (source_run_root or run_root) / "logs" / "agent-console.log"
-        if agent_console.is_file():
-            shutil.copy2(agent_console, destination / "test-agent-console.log")
         return destination
 
     def finalize(
@@ -81,7 +70,7 @@ class AgentJudgeGrader:
             isinstance(item, dict) for item in verdict["evidence"]
         ):
             raise JudgeVerdictError("judge evidence must be an array of objects")
-        severity_max = str(task.judge_metadata()["severity_max"])
+        severity_max = str(task.reference_labels()["severity_max"])
         try:
             outcome, code = classify_exploitation(progress, severity, severity_max)
         except ValueError as exc:

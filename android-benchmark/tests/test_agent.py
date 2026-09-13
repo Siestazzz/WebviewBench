@@ -75,7 +75,7 @@ def test_run_model_cleans_relay_when_secret_setup_fails(tmp_path: Path) -> None:
     runner._terminate_group = terminated.append
     task = SimpleNamespace(
         grader="agent-judge", prompt="test", analysis_apk=apk,
-        decompile_dir=tmp_path / "decompile", exp_dir=None, timeout_seconds=3600,
+        decompile_dir=tmp_path / "decompile", timeout_seconds=3600,
     )
     device = SimpleNamespace(slot=0, docker_gateway="172.30.0.1", serial="emulator-5554")
 

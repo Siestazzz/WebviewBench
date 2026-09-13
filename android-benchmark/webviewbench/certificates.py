@@ -7,6 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from .run_names import resource_id
 from .device import HostEmulatorBackend
 from .models import DeviceRecord
 
@@ -119,7 +120,7 @@ class CertificateManager:
         self._run(
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
             "-keyout", str(key), "-out", str(cert), "-days", "3650", "-sha256",
-            "-subj", f"/O=WebViewBench/CN=WebViewBench Run {run_id[:12]} Root CA",
+            "-subj", f"/O=WebViewBench/CN=WebViewBench Run {resource_id(run_id, 12)} Root CA",
             "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
         )

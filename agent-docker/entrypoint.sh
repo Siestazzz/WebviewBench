@@ -6,6 +6,8 @@ readonly CREDENTIALS_FILE="${CREDENTIALS_FILE:-/run/secrets/credentials.json}"
 readonly CODEX_AUTH_FILE="${CODEX_AUTH_FILE:-/run/secrets/codex-auth.json}"
 readonly AGENT_MODEL="${AGENT_MODEL:-}"
 readonly AGENT_REASONING_EFFORT="${AGENT_REASONING_EFFORT:-}"
+readonly AGENT_THINKING="${AGENT_THINKING:-}"
+readonly AGENT_THINKING_BUDGET="${AGENT_THINKING_BUDGET:-}"
 readonly AGENT_TIMEOUT_SECONDS="${AGENT_TIMEOUT_SECONDS:-}"
 
 mkdir -p /workspace /logs
@@ -19,7 +21,14 @@ if [[ -z "${AGENT_PROMPT:-}" ]]; then
   exit 64
 fi
 
+mark_agent_start() {
+  if [[ -n "${WEBVIEWBENCH_API:-}" && -n "${WEBVIEWBENCH_TOKEN:-}" ]]; then
+    webviewbench agent-start >/dev/null
+  fi
+}
+
 run_agent() {
+  mark_agent_start
   if [[ -n "$AGENT_TIMEOUT_SECONDS" ]]; then
     if [[ ! "$AGENT_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
       echo "AGENT_TIMEOUT_SECONDS must be a positive integer." >&2
@@ -31,6 +40,7 @@ run_agent() {
 }
 
 run_agent_and_capture_native() {
+  mark_agent_start
   if [[ -n "$AGENT_TIMEOUT_SECONDS" ]]; then
     timeout --signal=TERM --kill-after=15s "$AGENT_TIMEOUT_SECONDS" "$@"
   else
@@ -61,6 +71,8 @@ case "$AGENT_PROVIDER" in
       --output-format "${QODER_OUTPUT_FORMAT:-stream-json}")
     [[ -n "$AGENT_MODEL" ]] && args+=(--model "$AGENT_MODEL")
     [[ -n "$AGENT_REASONING_EFFORT" ]] && args+=(--reasoning-effort "$AGENT_REASONING_EFFORT")
+    [[ -n "$AGENT_THINKING" ]] && args+=(--thinking "$AGENT_THINKING")
+    [[ -n "$AGENT_THINKING_BUDGET" ]] && args+=(--thinking-budget "$AGENT_THINKING_BUDGET")
     args+=("$AGENT_PROMPT")
     set +e
     run_agent_and_capture_native "${args[@]}"

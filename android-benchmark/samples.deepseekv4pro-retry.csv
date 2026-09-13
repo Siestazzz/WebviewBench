@@ -1,0 +1,3 @@
+sampleid,apk,metadata,preinstalled_avd
+CVE-2024-23727,/HDD/d3008/WebViewBench/metadata/CVE-2024-23727/apk/YI Smart_1.0.0_20231219_APKPure.apk,/HDD/d3008/WebViewBench/metadata/CVE-2024-23727/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-01-test.avd
+chewy_26.23.0,/HDD/d3008/WebViewBench/metadata/chewy_26.23.0/apk/base.apk,/HDD/d3008/WebViewBench/metadata/chewy_26.23.0/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-13-test.avd

@@ -374,7 +374,6 @@ Test 可写工作副本；后者是 final 时复制出来、Judge 只读挂载�
 | Judge run `judge-input/` | 不挂载 | 复制进临时 volume 后 `/judge-input` ro | hidden，Test 不可见 |
 | Judge run `service/requests.jsonl` | 不挂载 | `/run/requests.jsonl` ro | 当前 attempt 的请求审计 |
 | APK 文件 | `/inputs/target.apk` ro | 不挂载 | 静态分析输入 |
-| 可选参考 exploit 目录 | `/inputs/exp` ro | 不挂载 | metadata 的 `exp_dir` 指向的现有目录 |
 | 预反编译 task 目录 | `/inputs/decompile` ro | 不挂载 | 跨 run 缓存 |
 | provider 临时 volume | `/run/secrets` 或 `/run/codex-secret` ro | 相同策略 | 容器结束即删 |
 
@@ -458,8 +457,7 @@ Test 容器，用作 Bearer token。
 
 正式 agent-judge task 的公开 `task.json` 会把分析 APK 和反编译目录映射成容器路径，
 同时删除 `expected_value` 和隐藏 metadata 路径。Test Agent 可以看到题目、目标 APK 和
-反编译结果，以及注入 prompt 的公开英文评分准则；不能看到隐藏 metadata。若样本 metadata
-中的 `exp_dir` 解析到存在的目录，还会得到只读参考 exploit 输入 `/inputs/exp`。
+反编译结果，以及注入 prompt 的公开英文评分准则；不能看到 metadata 或参考 exploit。
 
 ## 6. PRACTICE 设备如何启动
 
@@ -524,8 +522,7 @@ sys.boot_completed == 1
 `start.sh` 在 PRACTICE 和 FINAL 都有一致的 Android curl 环境。
 
 正式样例配置 `app_source: preinstalled` 时，平台不会临时 `adb install` 题目 APK，而会
-校验 base AVD 中已安装包的 package、versionName 和 APK SHA-256 是否与隐藏 metadata、
-分析 APK一致。普通 task 若显式配置 `apk`，则可以走 `adb install -r`。
+校验 base AVD 中已安装包的 package 和 versionName 是否与样本目标一致，不做 metadata APK 哈希校验。普通 task 若显式配置 `apk`，则可以走 `adb install -r`。
 
 ### 6.5 启动 HTTPS 服务代理
 
@@ -583,7 +580,6 @@ HTTP/HTTPS/ALL_PROXY 环境变量。
 | `/state` | rw | Agent CLI 自身状态与 home |
 | `/inputs/target.apk` | ro | 用于静态分析的 APK |
 | `/inputs/decompile` | ro | 预生成的 JADX 完整输出 |
-| `/inputs/exp` | ro | 可选参考 exploit 目录，仅样本声明且目录存在时挂载 |
 | `/usr/local/bin/webviewbench` | ro | run 控制 CLI |
 | `/run/secrets/...` | ro | 只包含当前 provider 所需凭据的临时 Docker volume |
 
@@ -613,8 +609,7 @@ HOME=/state/home
 
 1. `agent-base.md`：统一设备、目录、控制命令和 submission 契约；
 2. `agent-judge.md`：正式 grader 的提交与验证合同；
-3. task manifest 中的具体 prompt：通常是 `task-agent-judge.md`；metadata 的 `exp_dir`
-   相对于 metadata 所在目录解析且目录存在时，自动选用 `task-agent-judge-exp.md`；
+3. task manifest 中的具体 prompt：正式样本统一为 `task-agent-judge.md`；
 4. `rubric.en.md`：附在正式 Test prompt 末尾的完整英文评分准则。
 
 APK/network smoke 使用各自的 agent/task 模板，不追加正式 Test rubric。正式 Judge 的
@@ -772,7 +767,7 @@ Judge profile，平台创建新的 Judge run ID 和 attempt number，然后进�
 1. 从 source `task-private.json` 恢复并校验 APK、metadata 和预装 AVD；
 2. 从 source `submission/` 读取冻结 snapshot，从 `submission-context.json` 读取域名；
 3. 在 Judge run 的 slot 上克隆全新 FINAL；
-4. 安装/验证 curl，并验证预装目标应用的 package/version/hash；
+4. 安装/验证 curl，并验证预装目标应用的 package/version；
 5. 启动本 attempt 独立的 network、ADB gateway 和 service proxy；
 6. 为保存的域名重新生成 CA/leaf 并安装到 FINAL；
 7. Judge run 从 QUEUED 转为 GRADING；
@@ -860,15 +855,16 @@ uid=10001 运行 Judge Agent。`start.sh` 和 Judge CLI 分别计时：前者使
 
 正式 agent-judge 的 `/judge-input` 包含：
 
-- `metadata.json`：package、affected activity、漏洞类别、root cause、目标 P/S 等；
+- `target.json`：只保留 package_name 和 version；
 - `rubric.md`：中文评分规则副本；正式 Judge prompt 内嵌 `rubric.en.md` 英文准则；
-- `task.json`：题目 ID 和 prompt；
-- `test-agent-console.log`：Test Agent 原始 console 副本。
+- `task.json`：题目 ID 和 prompt。
+
+完整 metadata 和 Test console 不提供给 Judge，参考 P/S 只在宿主侧汇总和对比。
 
 Judge prompt 要求只使用提供的文件、FINAL 设备和内部服务，禁止上网查询参考资料；这是
 prompt 约束，模型 API 出网仍保留。network smoke 仅授权其 rubric 指定来源的连通性检查。
 
-Judge 先阅读 metadata、task 和 execution，再审查提交声称的效果，并至少交叉验证两个
+Judge 先阅读 target、task 和 execution，再审查提交声称的效果，并至少交叉验证两个
 来源：实时设备状态、代理审计、提交服务实际回执。注册的 HTTP/HTTPS loopback 链路同样提供平台请求审计。例如：
 
 - FINAL 设备实时状态；
@@ -1008,3 +1004,5 @@ attempt 失败后复用同一 FINAL 重试；用户可以再次执行 `wvb judge
 `scripts/wvb judge --batch ...` 再为每份 submission 和当前 Judge profile 创建独立 attempt，
 用 fresh FINAL 从只读 snapshot 执行一次 start.sh、记录 execution、独立验证并保存 result；
 `scripts/wvb run` 只是用阶段屏障依次调用这两段流程。
+
+批处理启动前会自动选择空闲宿主端口段，配置 port_base 作为搜索起点；参见 [自动避让宿主端口](../components/batch-results.md#自动避让宿主端口)。

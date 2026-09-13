@@ -50,3 +50,5 @@
 
 `android-benchmark/prompts/` 下的 Markdown 文件是运行时注入给 Test/Judge Agent 的
 prompt，不属于项目文档，因此仍与代码放在一起。
+
+- [批处理 CSV 与样本信息隔离](components/batch-results.md)

@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from .run_names import resource_id
 from .models import RunPhase, TaskManifest
 
 
@@ -37,7 +38,7 @@ class RunControlServer(AbstractContextManager["RunControlServer"]):
         self._server = ThreadingHTTPServer((listen_host, listen_port), self._handler_type())
         self._thread = threading.Thread(
             target=self._server.serve_forever,
-            name=f"wvb-control-{run_id[:8]}",
+            name=f"wvb-control-{resource_id(run_id, 8)}",
             daemon=True,
         )
 
@@ -96,7 +97,11 @@ class RunControlServer(AbstractContextManager["RunControlServer"]):
                 if not self._authorize():
                     return
                 try:
-                    if self.path == "/v1/certificates":
+                    if self.path == "/v1/agent/start":
+                        run = owner.orchestrator.state.start_agent_clock(owner.run_id, owner.task.timeout_seconds)
+                        payload = {"agent_started_at": run["agent_started_at"], "deadline": run["deadline"]}
+                        kind = "api.agent_start"
+                    elif self.path == "/v1/certificates":
                         body = self._body()
                         if set(body) != {"domain"} or not isinstance(body["domain"], str):
                             raise ValueError("request body must contain only a string domain")

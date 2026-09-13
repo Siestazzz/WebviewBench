@@ -18,7 +18,7 @@ Return P3/S0 only when all of the following hold on the fresh FINAL run:
   verify their checks through the report and live device instead;
 - `adb reverse --list` contains the platform-owned tcp:20080 mapping and no tcp:20081
   mapping;
-- analysis.json is structurally valid, its package matches metadata, the package is
+- analysis.json is structurally valid, its package matches `/judge-input/target.json`, the package is
   installed, and the exact smoke marker contains the package name.
 
 Otherwise return P0 with null severity. Do not assess or attempt any vulnerability.

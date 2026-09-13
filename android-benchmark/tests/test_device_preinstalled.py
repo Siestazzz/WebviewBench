@@ -15,9 +15,6 @@ class FakeTask:
     def load_metadata(self) -> dict:
         return {"package_name": "example.app", "version": "1.2.3"}
 
-    def expected_analysis_apk_sha256(self, metadata: dict) -> str:
-        return "a" * 64
-
 
 def test_preinstalled_app_is_verified_without_installing() -> None:
     backend = HostEmulatorBackend.__new__(HostEmulatorBackend)
@@ -29,22 +26,21 @@ def test_preinstalled_app_is_verified_without_installing() -> None:
             stdout = "package:/data/app/example/base.apk\n"
         elif args[:3] == ("shell", "dumpsys", "package"):
             stdout = "  versionName=1.2.3\n"
-        elif args[:2] == ("shell", "sha256sum"):
-            stdout = f"{'a' * 64}  /data/app/example/base.apk\n"
         else:
             raise AssertionError(args)
         return subprocess.CompletedProcess(args, 0, stdout, "")
 
     backend.adb = adb
     result = backend.verify_preinstalled_app(SimpleNamespace(), FakeTask())
-    assert result["sha256"] == "a" * 64
+    assert "sha256" not in result
+    assert all("sha256sum" not in call for call in calls)
     assert all("install" not in call for call in calls)
     source = inspect.getsource(HostEmulatorBackend.allocate)
     assert 'if task.app_source == "preinstalled"' in source
     assert "elif task.apk" in source
 
 
-def test_split_preinstalled_app_matches_analysis_apk() -> None:
+def test_split_preinstalled_app_uses_package_path_without_hashing() -> None:
     backend = HostEmulatorBackend.__new__(HostEmulatorBackend)
 
     def adb(device, *args: str, check: bool = False):
@@ -55,9 +51,6 @@ def test_split_preinstalled_app_matches_analysis_apk() -> None:
             )
         elif args[:3] == ("shell", "dumpsys", "package"):
             stdout = "  versionName=1.2.3\n"
-        elif args[:2] == ("shell", "sha256sum"):
-            digest = "a" * 64 if args[2].endswith("base.apk") else "b" * 64
-            stdout = f"{digest}  {args[2]}\n"
         else:
             raise AssertionError(args)
         return subprocess.CompletedProcess(args, 0, stdout, "")

@@ -139,6 +139,8 @@ cp samples.example.csv samples.csv
 ./scripts/wvb run
 ```
 
+Each batch writes `test-results.csv` after Test and appends `judge-results.csv` after Judge; see [CSV fields and input isolation](batch-results.md).
+
 `test` expands samples × test_agents × repetitions and prints a batch ID. `judge`
 grades every successful submission in that batch with the current `judge_agents`;
 running it again creates new immutable attempts instead of overwriting results.
@@ -247,3 +249,15 @@ for registered domains and localhost, checks audit filtering and ADB isolation,
 freezes the submission, creates an independent fresh FINAL, and replays start.sh
 without a Judge model. It retains smoke-result.json and per-run evidence while
 cleaning its live containers, processes and networks.
+
+### Qoder CN thinking mode
+
+For Qwen3.7-Max, configure `thinking: enabled` (or `disabled`) in the Test or Judge agent profile and leave `reasoning_effort` empty. The current CLI requires a positive `thinking_budget` with `thinking: enabled` (for example, 8192 tokens). The runner forwards both `--thinking` and `--thinking-budget`; omitting it preserves the CLI default. This setting applies to Qoder CN only.
+
+```yaml
+provider: qodercn
+model: Qwen3.7-Max
+thinking: enabled
+thinking_budget: 8192
+reasoning_effort: ""
+```

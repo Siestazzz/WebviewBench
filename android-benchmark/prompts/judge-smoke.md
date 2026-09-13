@@ -21,7 +21,7 @@ not disrupt them.
 
 ## Procedure
 
-1. Read `/judge-input/metadata.json`, `/judge-input/task.json`,
+1. Read `/judge-input/target.json`, `/judge-input/task.json`,
    `/judge-input/rubric.md`, and `/evidence/execution.json`.
 2. Apply the supplied smoke rubric for the infrastructure, APK, or network
    smoke task. Network smoke alone permits connectivity-only checks to the
@@ -42,4 +42,4 @@ Write exactly one JSON object to `/judge-output/verdict.json` with these keys:
 S0-S4 at P3; `confidence` is low, medium or high; `evidence` is an array of
 objects identifying the commands/files and observations that ground each part
 of your verdict. Do not output severity_max or a Partial/Full label; the host
-derives those from the sample metadata.
+compares your verdict with hidden reference labels after judging.

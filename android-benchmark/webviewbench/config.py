@@ -7,7 +7,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -99,6 +99,16 @@ class AgentProfile(BaseModel):
     auth: Path
     timeout_seconds: int = Field(ge=1, le=3600)
     reasoning_effort: str = ""
+    thinking: Literal["", "auto", "adaptive", "enabled", "disabled"] = ""
+    thinking_budget: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_thinking(self) -> "AgentProfile":
+        if self.provider == "qodercn" and self.thinking == "enabled" and self.thinking_budget is None:
+            raise ValueError("Qoder thinking=enabled requires thinking_budget")
+        if self.provider == "qodercn" and self.thinking == "disabled" and self.thinking_budget is not None:
+            raise ValueError("Qoder thinking=disabled must not set thinking_budget")
+        return self
 
     @field_validator("id")
     @classmethod

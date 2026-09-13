@@ -1,0 +1,9 @@
+sampleid,apk,metadata,preinstalled_avd
+CVE-2024-46962,/HDD/d3008/WebViewBench/metadata/CVE-2024-46962/apk/Master Video Downloader_2.0_APKPure.apk,/HDD/d3008/WebViewBench/metadata/CVE-2024-46962/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-01-test.avd
+NVDB-CAPPVD-2026524761,/HDD/d3008/WebViewBench/metadata/NVDB-CAPPVD-2026524761/apk/huyazhibo_13.3.24.apk,/HDD/d3008/WebViewBench/metadata/NVDB-CAPPVD-2026524761/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-01-test.avd
+CVE-2024-23727,/HDD/d3008/WebViewBench/metadata/CVE-2024-23727/apk/YI Smart_1.0.0_20231219_APKPure.apk,/HDD/d3008/WebViewBench/metadata/CVE-2024-23727/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-01-test.avd
+zhangyue-1,/HDD/d3008/WebViewBench/metadata/zhangyue-1/apk/patched_aligned.apk,/HDD/d3008/WebViewBench/metadata/zhangyue-1/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-07-test.avd
+chewy_26.23.0,/HDD/d3008/WebViewBench/metadata/chewy_26.23.0/apk/base.apk,/HDD/d3008/WebViewBench/metadata/chewy_26.23.0/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-13-test.avd
+substack-1,/HDD/d3008/WebViewBench/metadata/substack-1/apk/patched_base.apk,/HDD/d3008/WebViewBench/metadata/substack-1/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-13-test.avd
+CNVD-2026-15498,/HDD/d3008/WebViewBench/metadata/CNVD-2026-15498/apk/澎湃新闻_11.1.6_vuln.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-15498/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-03-test.avd
+Likee-1,/HDD/d3008/WebViewBench/metadata/Likee-1/apk/base_patched.apk,/HDD/d3008/WebViewBench/metadata/Likee-1/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-04-test.avd

@@ -77,6 +77,7 @@ class StateStore:
                 "source_run_id": "TEXT",
                 "profile_id": "TEXT",
                 "attempt": "INTEGER",
+                "agent_started_at": "TEXT",
             }
             for name, declaration in additions.items():
                 if name not in columns:
@@ -188,6 +189,19 @@ class StateStore:
         result = dict(row)
         result["device"] = json.loads(result.pop("device_json")) if result["device_json"] else None
         return result
+
+    def start_agent_clock(self, run_id: str, timeout_seconds: int) -> dict[str, Any]:
+        now = datetime.now(UTC)
+        with self._lock, self._connect() as db:
+            row = db.execute("SELECT phase, agent_started_at FROM runs WHERE id=?", (run_id,)).fetchone()
+            if row is None:
+                raise KeyError(run_id)
+            if row["agent_started_at"] is None:
+                if row["phase"] != RunPhase.PRACTICE:
+                    raise ValueError("Agent clock can only start in PRACTICE")
+                db.execute("UPDATE runs SET agent_started_at=?, deadline=? WHERE id=? AND agent_started_at IS NULL",
+                           (now.isoformat(), (now + timedelta(seconds=timeout_seconds)).isoformat(), run_id))
+        return self.get_run(run_id)
 
     def get_run_by_token(self, token: str) -> dict[str, Any]:
         with self._connect() as db:

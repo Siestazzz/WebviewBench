@@ -14,6 +14,8 @@ from pathlib import Path
 
 import docker
 
+from .run_names import resource_id
+from .ports import ensure_ports_free
 from .config import Settings
 from .models import DeviceRecord, TaskManifest
 
@@ -71,7 +73,7 @@ class HostEmulatorBackend:
             )
 
     def create_network(self, run_id: str) -> tuple[str, str]:
-        name = f"wvb-{run_id[:12]}"
+        name = f"wvb-{resource_id(run_id, 12)}"
         try:
             network = self.docker.networks.get(name)
         except docker.errors.NotFound:
@@ -96,7 +98,7 @@ class HostEmulatorBackend:
         avd_home.mkdir(parents=True, exist_ok=False)
         logs.mkdir(parents=True)
 
-        avd_name = f"wvb_{run_id[:8]}_{generation}"
+        avd_name = f"wvb_{resource_id(run_id, 8)}_{generation}"
         if task.app_source == "preinstalled":
             source_dir = self._preinstalled_avd_source(task)
         else:
@@ -114,6 +116,7 @@ class HostEmulatorBackend:
 
         emulator_port = self.settings.emulator_port_base + slot * 2
         adb_server_port = self.settings.adb_server_port_base + slot
+        ensure_ports_free([emulator_port, emulator_port + 1, adb_server_port])
         serial = f"emulator-{emulator_port}"
         env = self._android_env(avd_home)
         env["ADB_SERVER_PORT"] = str(adb_server_port)
@@ -363,7 +366,6 @@ class HostEmulatorBackend:
         metadata = task.load_metadata()
         package_name = str(metadata["package_name"])
         expected_version = str(metadata["version"])
-        expected_hash = task.expected_analysis_apk_sha256(metadata)
         paths = self.adb(device, "shell", "pm", "path", package_name, check=True).stdout.splitlines()
         apk_paths = [
             line.removeprefix("package:").strip()
@@ -380,20 +382,10 @@ class HostEmulatorBackend:
         ]
         if expected_version not in versions:
             raise DeviceError("preinstalled benchmark app version does not match hidden metadata")
-        matching_paths = []
-        for apk_path in apk_paths:
-            remote_hash = self.adb(
-                device, "shell", "sha256sum", apk_path, check=True
-            ).stdout.split()
-            if remote_hash and remote_hash[0].lower() == expected_hash:
-                matching_paths.append(apk_path)
-        if len(matching_paths) != 1:
-            raise DeviceError("preinstalled benchmark APK hash does not match the analysis APK")
         return {
             "package": package_name,
             "version": expected_version,
-            "sha256": expected_hash,
-            "path": matching_paths[0],
+            "path": apk_paths[0],
         }
 
     def _preinstalled_avd_source(self, task: TaskManifest) -> Path:

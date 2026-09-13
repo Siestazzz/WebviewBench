@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from webviewbench.config import Settings  # noqa: E402
 from webviewbench.control_server import RunControlServer  # noqa: E402
 from webviewbench.orchestrator import Orchestrator  # noqa: E402
+from webviewbench.run_names import resource_id  # noqa: E402
 
 
 def main() -> int:
@@ -44,7 +45,7 @@ def main() -> int:
         ) as control:
             container = client.containers.create(
                 settings.test_agent_image,
-                name=f"wvb-test-smoke-{run_id[:10]}",
+                name=f"wvb-test-smoke-{resource_id(run_id, 10)}",
                 entrypoint=["bash", "-lc"],
                 command=[
                     "mkdir -p /workspace/submission; "

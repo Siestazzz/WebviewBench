@@ -132,3 +132,48 @@ def test_stale_apk_hash_is_not_current(tmp_path: Path) -> None:
     task = SimpleNamespace(id="sample-001", analysis_apk=apk)
 
     assert not manager._is_current(task, target)
+
+
+def test_old_thread_count_cache_is_reused_without_rebuilding(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "predecompiled"
+    apk = tmp_path / "target.apk"
+    apk.write_bytes(b"apk")
+    target = make_current_tree(root, "sample-001", apk)
+    manifest_path = target / "build.json"
+    manifest = json.loads(manifest_path.read_text())
+    arguments = list(DECOMPILE_ARGUMENTS)
+    arguments[arguments.index("--threads-count") + 1] = "4"
+    manifest["arguments"] = arguments
+    manifest_path.write_text(json.dumps(manifest))
+    manager = make_manager(root)
+    monkeypatch.setattr(manager, "_build", lambda *args: pytest.fail("cache rebuilt"))
+    task = SimpleNamespace(id="sample-001", analysis_apk=apk, decompile_dir=target)
+    assert manager.prepare(task) == target
+    # Resource-only smoke output must still be rejected by a full-source task.
+    manifest["arguments"] = APK_SMOKE_DECOMPILE_ARGUMENTS
+    manifest_path.write_text(json.dumps(manifest))
+    assert not manager._is_current(task, target)
+
+
+def test_recovery_preserves_auto_java_and_is_reusable_by_normal_runner(tmp_path: Path) -> None:
+    root = tmp_path / "predecompiled"
+    root.mkdir()
+    apk = tmp_path / "target.apk"
+    apk.write_bytes(b"apk")
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "Example.java").write_text("class Example { /* normal auto output */ }")
+    manager = make_manager(root)
+    manager.recover_sources = snapshot
+    task = SimpleNamespace(id="sample-001", analysis_apk=apk)
+    target = manager._build(task, root / task.id)
+    assert (target / "sources" / "Example.java").read_text() == (snapshot / "Example.java").read_text()
+    manifest = json.loads((target / "build.json").read_text())
+    assert manifest["arguments"][-2:] == ["--decompilation-mode", "simple"]
+    assert manifest["restored_java_files"] == 1
+    manager.recover_sources = None
+    assert manager._is_current(task, target)
+    # Unmarked simple output must not silently replace a normal auto cache.
+    del manifest["recovery_strategy"]
+    (target / "build.json").write_text(json.dumps(manifest))
+    assert not manager._is_current(task, target)

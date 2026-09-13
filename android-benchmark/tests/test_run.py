@@ -133,6 +133,12 @@ def test_formal_and_smoke_jobs_inject_direct_sample_inputs_and_templates(
         samples=(sample_spec,),
     )
 
+    # An existing reference directory must no longer change the prompt or inputs.
+    exp = tmp_path / "exp"
+    exp.mkdir()
+    source = json.loads(metadata.read_text())
+    source["exp_dir"] = "exp"
+    metadata.write_text(json.dumps(source))
     formal = task_for_job(config, AgentJob(sample_spec, test, 1))
     smoke = task_for_job(
         config,

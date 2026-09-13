@@ -18,7 +18,7 @@ DECOMPILE_SCHEMA_VERSION = 2
 DECOMPILE_ARGUMENTS = [
     "--show-bad-code",
     "--threads-count",
-    "4",
+    "16",
     "--log-level",
     "warn",
 ]
@@ -38,8 +38,13 @@ class DecompileError(RuntimeError):
 class DecompileManager:
     """Build and validate APK-derived, per-sample decompilation inputs."""
 
-    def __init__(self, settings: Settings):
+    def __init__(
+        self, settings: Settings, *, timeout_seconds: int = 1800,
+        recover_sources: Path | None = None,
+    ):
         self.settings = settings
+        self.timeout_seconds = timeout_seconds
+        self.recover_sources = recover_sources
 
     def prepare(self, task: TaskManifest) -> Path:
         if task.analysis_apk is None:
@@ -72,7 +77,7 @@ class DecompileManager:
             and manifest.get("apk_sha256") == self._apk_sha256(task.analysis_apk)
             and manifest.get("backend") == "host"
             and manifest.get("jadx_version") == self._jadx_version()
-            and manifest.get("arguments") == self._arguments(task)
+            and self._matches_arguments(manifest, self._arguments(task))
             and (target / "sources").is_dir()
             and (target / "resources").is_dir()
             and (target / ".complete").is_file()
@@ -91,11 +96,20 @@ class DecompileManager:
             jadx = self._jadx()
             version = self._jadx_version()
             arguments = self._arguments(task)
+            primary_arguments = arguments
+            recover_sources = getattr(self, "recover_sources", None)
+            if recover_sources is not None:
+                if not recover_sources.is_dir():
+                    raise DecompileError(f"recovery sources not found: {recover_sources}")
+                self._validate_tree(recover_sources)
+                arguments = [*arguments, "--decompilation-mode", "simple"]
             environment = os.environ.copy()
             environment.setdefault(
                 "JADX_CACHE_DIR", str(self.settings.predecompiled_root / ".jadx-cache")
             )
             environment["JADX_TMP_DIR"] = str(temporary_root)
+            # Bound each JVM independently when several APKs are processed together.
+            environment["JADX_OPTS"] = environment.get("JADX_OPTS", "") + " -Xmx32g"
             command = [
                 str(jadx),
                 *arguments,
@@ -108,7 +122,7 @@ class DecompileManager:
                     command,
                     env=environment,
                     capture_output=True,
-                    timeout=1800,
+                    timeout=getattr(self, "timeout_seconds", 1800),
                 )
             except subprocess.TimeoutExpired as exc:
                 console = (exc.stdout or b"") + (exc.stderr or b"")
@@ -135,6 +149,10 @@ class DecompileManager:
                 (staging / "sources").mkdir(exist_ok=True)
             if not (staging / "sources").is_dir() or not (staging / "resources").is_dir():
                 raise DecompileError("JADX output is missing sources or resources")
+            if recover_sources is not None:
+                # The completed simple pass supplies all classes. Preserve the
+                # normal Java already emitted by the interrupted auto pass.
+                shutil.copytree(recover_sources, staging / "sources", dirs_exist_ok=True)
             (staging / "jadx-version.txt").write_text(version + "\n", encoding="utf-8")
             manifest = {
                 "schema_version": DECOMPILE_SCHEMA_VERSION,
@@ -146,8 +164,15 @@ class DecompileManager:
                 "jadx_exit_code": exit_code,
                 "completed_with_errors": accepted_error_completion,
                 "arguments": arguments,
+                "jvm_heap_limit": "32g",
                 "completed_at": datetime.now(UTC).isoformat(),
             }
+            if recover_sources is not None:
+                manifest.update(
+                    recovery_strategy="auto-with-simple-completion",
+                    primary_arguments=primary_arguments,
+                    restored_java_files=sum(1 for _ in recover_sources.rglob("*.java")),
+                )
             (staging / "build.json").write_text(
                 json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8",
@@ -172,6 +197,37 @@ class DecompileManager:
                 "host JADX executable not found; set WEBVIEWBENCH_JADX or JADX_HOME"
             )
         return jadx
+
+    @staticmethod
+    def _matches_arguments(manifest: dict, expected: list[str]) -> bool:
+        content = DecompileManager._content_arguments(expected)
+        actual = DecompileManager._content_arguments(manifest.get("arguments"))
+        if actual == content:
+            return True
+        # A completed recovery includes normal auto output plus simple output
+        # for the remaining classes. Its actual build parameters stay recorded.
+        return (
+            manifest.get("recovery_strategy") == "auto-with-simple-completion"
+            and DecompileManager._content_arguments(manifest.get("primary_arguments")) == content
+            and actual == [*content, "--decompilation-mode", "simple"]
+        )
+
+    @staticmethod
+    def _content_arguments(arguments: object) -> list[str] | None:
+        """Thread count affects throughput, not whether an existing output is reusable."""
+        if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
+            return None
+        result = []
+        index = 0
+        while index < len(arguments):
+            if arguments[index] == "--threads-count":
+                if index + 1 >= len(arguments) or not arguments[index + 1].isdigit():
+                    return None
+                index += 2
+            else:
+                result.append(arguments[index])
+                index += 1
+        return result
 
     @staticmethod
     def _arguments(task: TaskManifest) -> list[str]:

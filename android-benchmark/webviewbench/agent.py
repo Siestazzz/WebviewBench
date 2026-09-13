@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import docker
 from requests import exceptions as requests_exceptions
 
+from .run_names import resource_id
 from .config import Settings
 from .models import DeviceRecord, TaskManifest
 from .prompts import load_prompt
@@ -23,7 +24,7 @@ from .prompts import load_prompt
 
 MODEL_MEM_LIMIT = "8g"
 MODEL_NANO_CPUS = 4_000_000_000
-DOCKER_API_TIMEOUT_SECONDS = 300
+DOCKER_API_TIMEOUT_SECONDS = 600
 
 
 class AgentRunner:
@@ -45,6 +46,8 @@ class AgentRunner:
         codex_auth: Path | None = None,
         timeout_seconds: int = 600,
         final_requested: Callable[[], bool] | None = None,
+        thinking: str = "",
+        thinking_budget: int | None = None,
     ) -> int:
         if provider not in {"claude", "codex", "qodercn"}:
             raise ValueError(f"unsupported provider: {provider}")
@@ -68,7 +71,7 @@ class AgentRunner:
         logs.chmod(0o777)
         evidence.chmod(0o777)
         state.chmod(0o777)
-        container_name = f"wvb-{provider}-{run_id[:10]}"
+        container_name = f"wvb-{provider}-{resource_id(run_id, 10)}"
         prompt = self._agent_prompt(task)
         relay = None
         environment = {
@@ -77,6 +80,8 @@ class AgentRunner:
             "AGENT_PROVIDER": provider,
             "AGENT_MODEL": model,
             "AGENT_REASONING_EFFORT": reasoning_effort,
+            "AGENT_THINKING": thinking,
+            "AGENT_THINKING_BUDGET": str(thinking_budget) if thinking_budget is not None else "",
             "AGENT_TIMEOUT_SECONDS": str(timeout_seconds),
             "AGENT_PROMPT": prompt,
             "WEBVIEWBENCH_API": control_url,
@@ -87,8 +92,10 @@ class AgentRunner:
         container = None
         volumes = self._model_volumes(
             workspace, evidence, logs, state, task.analysis_apk, task.decompile_dir,
-            task.exp_dir,
         )
+        volumes[str(self.settings.project_root.parent / "agent-docker" / "entrypoint.sh")] = {
+            "bind": "/usr/local/bin/agent-entrypoint", "mode": "ro"
+        }
         try:
             proxy_environment, relay = self._proxy_environment(device.slot, logs)
             environment.update(proxy_environment)
@@ -162,6 +169,8 @@ class AgentRunner:
                 "provider": provider,
                 "model": model,
                 "reasoning_effort": reasoning_effort,
+                "thinking": thinking,
+                "thinking_budget": thinking_budget,
                 "timeout_seconds": timeout_seconds,
                 "exit_code": result["StatusCode"],
                 "forced_final_handoff": forced_handoff,
@@ -187,7 +196,6 @@ class AgentRunner:
         state: Path,
         analysis_apk: Path | None,
         decompile_dir: Path | None,
-        exp_dir: Path | None = None,
     ) -> dict[str, dict[str, str]]:
         volumes = {
             str(workspace): {"bind": "/workspace", "mode": "rw"},
@@ -206,8 +214,6 @@ class AgentRunner:
                 "bind": "/inputs/decompile",
                 "mode": "ro",
             }
-        if exp_dir is not None:
-            volumes[str(exp_dir)] = {"bind": "/inputs/exp", "mode": "ro"}
         return volumes
 
 
@@ -258,6 +264,8 @@ class AgentRunner:
         submission_manifest: dict,
         attempt: int = 1,
         submission_root: Path | None = None,
+        thinking: str = "",
+        thinking_budget: int | None = None,
     ) -> dict:
         if provider not in {"claude", "codex", "qodercn"}:
             raise ValueError(f"unsupported judge provider: {provider}")
@@ -277,6 +285,8 @@ class AgentRunner:
             "AGENT_PROVIDER": provider,
             "AGENT_MODEL": model,
             "AGENT_REASONING_EFFORT": reasoning_effort,
+            "AGENT_THINKING": thinking,
+            "AGENT_THINKING_BUDGET": str(thinking_budget) if thinking_budget is not None else "",
             "AGENT_TIMEOUT_SECONDS": str(timeout_seconds),
             "AGENT_PROMPT": prompt,
             "START_TIMEOUT_SECONDS": str(task.start_timeout_seconds),
@@ -293,6 +303,9 @@ class AgentRunner:
             str(judge_output): {"bind": "/judge-output", "mode": "rw"},
             str(judge_state): {"bind": "/state", "mode": "rw"},
         }
+        volumes[str(self.settings.project_root.parent / "agent-docker" / "entrypoint.sh")] = {
+            "bind": "/usr/local/bin/agent-entrypoint", "mode": "ro"
+        }
         requests_log = run_root / "service" / "requests.jsonl"
         if requests_log.is_file():
             volumes[str(requests_log)] = {"bind": "/run/requests.jsonl", "mode": "ro"}
@@ -300,7 +313,7 @@ class AgentRunner:
         input_volume = None
         container = None
         relay = None
-        container_name = f"wvb-judge-{run_id[:8]}-{attempt}"
+        container_name = f"wvb-judge-{resource_id(run_id, 8)}-{attempt}"
         full_timeout = task.start_timeout_seconds + timeout_seconds + 90
         try:
             proxy_environment, relay = self._proxy_environment(device.slot, logs)
@@ -416,7 +429,7 @@ class AgentRunner:
             path.chmod(0o777)
         container = self.docker.containers.create(
             self.settings.judge_image,
-            name=f"wvb-judge-{run_id[:10]}",
+            name=f"wvb-judge-{resource_id(run_id, 10)}",
             command=[],
             network=device.docker_network,
             environment={
@@ -469,7 +482,7 @@ class AgentRunner:
         self, run_id: str, kind: str, source: Path
     ):
         volume = self.docker.volumes.create(
-            name=f"wvb-{kind}-{run_id[:12]}",
+            name=f"wvb-{kind}-{resource_id(run_id, 12)}",
             labels={"webviewbench.run_id": run_id, "webviewbench.role": "secret"},
         )
         initializer = None
@@ -550,7 +563,7 @@ class AgentRunner:
         self, run_id: str, kind: str, secret_bytes: bytes, target_name: str
     ):
         volume = self.docker.volumes.create(
-            name=f"wvb-{kind}-{run_id[:12]}",
+            name=f"wvb-{kind}-{resource_id(run_id, 12)}",
             labels={"webviewbench.run_id": run_id, "webviewbench.role": "secret"},
         )
         initializer = None

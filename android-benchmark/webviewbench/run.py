@@ -6,6 +6,7 @@ import fcntl
 import json
 import queue
 import sys
+import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Iterator
 from uuid import uuid4
 
+from .batch_csv import append_judge_csv, write_test_csv
+from .ports import reserve_port_ranges, runtime_ports
 from .agent import AgentRunner
 from .config import (
     DEFAULT_CONFIG,
@@ -65,6 +68,9 @@ class TestRunResult:
     agent_exit_code: int
     submitted: bool
     error: str | None = None
+    started_at: str = ""
+    finished_at: str = ""
+    duration_seconds: float = 0.0
 
 
 @dataclass
@@ -80,6 +86,10 @@ class JudgeRunResult:
     attempt: int
     grade: dict
     error: str | None = None
+    started_at: str = ""
+    finished_at: str = ""
+    duration_seconds: float = 0.0
+    grading_method: str = "agent"
 
 
 @dataclass
@@ -107,6 +117,8 @@ def profile_snapshot(profile: AgentProfile) -> dict:
         "provider": profile.provider,
         "model": profile.model,
         "reasoning_effort": profile.reasoning_effort,
+        "thinking": profile.thinking,
+        "thinking_budget": profile.thinking_budget,
         "timeout_seconds": profile.timeout_seconds,
     }
 
@@ -132,23 +144,9 @@ def build_jobs(
     ]
 
 
-def _sample_exp_dir(metadata_path: Path) -> Path | None:
-    """Resolve the sample's optional reference exploit directory from metadata.json."""
-    try:
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    relative = metadata.get("exp_dir") if isinstance(metadata, dict) else None
-    if not relative:
-        return None
-    exp_dir = (metadata_path.parent / str(relative)).resolve()
-    return exp_dir if exp_dir.is_dir() else None
-
-
 def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
     smoke = job.task_kind == "agent-judge-apk-smoke"
     network_smoke = job.task_kind == "agent-judge-network-smoke"
-    exp_dir = None if smoke or network_smoke else _sample_exp_dir(job.sample.metadata)
     task = TaskManifest(
         id=job.sample.sampleid,
         prompt=load_prompt(
@@ -159,7 +157,7 @@ def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
                 else (
                     "task-apk-smoke"
                     if smoke
-                    else ("task-agent-judge-exp" if exp_dir else "task-agent-judge")
+                    else "task-agent-judge"
                 )
             ),
         ).strip(),
@@ -168,7 +166,6 @@ def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
         analysis_apk=job.sample.apk,
         decompile_dir=(config.runtime.predecompiled_root / job.sample.sampleid).resolve(),
         metadata=job.sample.metadata,
-        exp_dir=exp_dir,
         app_source="preinstalled",
         start_timeout_seconds=config.runtime.submission_start_timeout_seconds,
         smoke_marker=(
@@ -208,11 +205,13 @@ def _run_test_one(
     batch_id: str,
     slot: int,
 ) -> TestRunResult:
+    started_at = datetime.now(UTC).isoformat()
+    started = time.monotonic()
     task = task_for_job(config, job)
     run_id, token = orchestrator.create_run(
         task,
         slot,
-        job.snapshot(batch_id),
+        {**job.snapshot(batch_id), "runtime_ports": runtime_ports(orchestrator.settings)},
         run_kind="test",
         batch_id=batch_id,
         profile_id=job.test_agent.id,
@@ -238,6 +237,8 @@ def _run_test_one(
                 control.url,
                 job.test_agent.auth if job.test_agent.provider == "codex" else None,
                 job.test_agent.timeout_seconds,
+                thinking=job.test_agent.thinking,
+                thinking_budget=job.test_agent.thinking_budget,
             )
         phase = RunPhase(orchestrator.state.get_run(run_id)["phase"])
         if phase is RunPhase.PRACTICE:
@@ -256,6 +257,8 @@ def _run_test_one(
             job.repetition,
             exit_code,
             True,
+            started_at=started_at, finished_at=datetime.now(UTC).isoformat(),
+            duration_seconds=round(time.monotonic() - started, 3),
         )
     except Exception as exc:
         orchestrator.fail_and_cleanup(run_id, str(exc))
@@ -271,6 +274,8 @@ def _run_test_one(
             exit_code,
             False,
             str(exc),
+            started_at=started_at, finished_at=datetime.now(UTC).isoformat(),
+            duration_seconds=round(time.monotonic() - started, 3),
         )
 
 
@@ -294,6 +299,7 @@ def _write_batch_manifest(settings, batch: dict, results: list[TestRunResult]) -
         "task_kind": batch["task_kind"],
         "created_at": batch["created_at"],
         "config": batch["config"],
+        "runtime_ports": runtime_ports(settings),
         "test_runs": [asdict(item) for item in results],
         "submitted": sum(item.submitted for item in results),
         "failed": sum(not item.submitted for item in results),
@@ -303,6 +309,7 @@ def _write_batch_manifest(settings, batch: dict, results: list[TestRunResult]) -
         json.dumps(value, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     temporary.replace(root / "batch.json")
+    write_test_csv(settings.state_root, str(batch["id"]), results)
 
 
 def _append_judge_manifest(
@@ -323,15 +330,20 @@ def _append_judge_manifest(
         json.dumps(value, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     temporary.replace(path)
+    append_judge_csv(state_root, batch_id, attempts)
 
 
 def run_test_batch(
     config: BenchmarkConfig, *, smoke: bool = False, network_smoke: bool = False
 ) -> dict:
+    with reserve_port_ranges(config.settings(require_jadx=True)) as settings:
+        return _run_test_batch(config, settings, smoke=smoke, network_smoke=network_smoke)
+
+
+def _run_test_batch(config: BenchmarkConfig, settings, *, smoke: bool, network_smoke: bool) -> dict:
     if smoke or network_smoke:
         _validate_smoke_test(config)
     _validate_credentials(config, "test")
-    settings = config.settings(require_jadx=True)
     orchestrator = Orchestrator(settings)
     task_kind = (
         "agent-judge-network-smoke"
@@ -376,6 +388,8 @@ def run_test_batch(
     _write_batch_manifest(settings, batch, results)
     return {
         "batch_id": batch_id,
+        "runtime_ports": runtime_ports(settings),
+        "test_csv": str(settings.state_root / "batches" / batch_id / "test-results.csv"),
         "task_kind": task_kind,
         "test_runs": [asdict(item) for item in results],
         "submitted": sum(item.submitted for item in results),
@@ -410,6 +424,8 @@ def _judge_one_source(
     job = json.loads((source_root / "job.json").read_text(encoding="utf-8"))
     results: list[JudgeRunResult] = []
     for profile in profiles:
+        started_at = datetime.now(UTC).isoformat()
+        started = time.monotonic()
         judge_run_id = ""
         attempt = 0
         try:
@@ -426,6 +442,8 @@ def _judge_one_source(
                 judge_provider=profile.provider,
                 judge_model=profile.model,
                 judge_reasoning_effort=profile.reasoning_effort,
+                judge_thinking=profile.thinking,
+                judge_thinking_budget=profile.thinking_budget,
                 judge_timeout=profile.timeout_seconds,
                 credentials=profile.auth,
                 codex_auth=profile.auth if profile.provider == "codex" else None,
@@ -442,6 +460,8 @@ def _judge_one_source(
                     profile.model,
                     attempt,
                     grade,
+                    started_at=started_at, finished_at=datetime.now(UTC).isoformat(),
+                    duration_seconds=round(time.monotonic() - started, 3),
                 )
             )
         except Exception as exc:
@@ -458,14 +478,43 @@ def _judge_one_source(
                     attempt,
                     {"classification_code": 20, "error": str(exc)},
                     str(exc),
+                    started_at=started_at, finished_at=datetime.now(UTC).isoformat(),
+                    duration_seconds=round(time.monotonic() - started, 3),
                 )
             )
     return results
 
 
+def _unsubmitted_result(source: dict, profile: AgentProfile, state_root: Path) -> JudgeRunResult:
+    """Record terminal Test failures without creating a Judge run or device."""
+    job = json.loads((state_root / "runs" / source["id"] / "job.json").read_text(encoding="utf-8"))
+    started = bool(source.get("agent_started_at"))
+    reason = source.get("error") or "Test ended without a submission"
+    grade = {
+        "classification_code": 10 if started else 20,
+        "summary": "Agent started but did not submit; automatic P0/S0." if started
+        else "Test failed before the Agent started; score unavailable.",
+        "rationale": reason,
+        "judge_status": "no_submission" if started else "test_setup_error",
+    }
+    if started:
+        grade.update(progress="P0", severity_achieved="S0", exploitation_result="Not Exploited")
+    now = datetime.now(UTC).isoformat()
+    return JudgeRunResult(
+        "", str(source["batch_id"]), str(source["id"]), str(job["sampleid"]),
+        int(source["slot"]), profile.id, profile.provider, profile.model, 0, grade,
+        error=None if started else reason, started_at=now, finished_at=now,
+        duration_seconds=0.0, grading_method="automatic",
+    )
+
+
 def run_judge_batch(config: BenchmarkConfig, batch_id: str) -> dict:
+    with reserve_port_ranges(config.settings(require_jadx=False)) as settings:
+        return _run_judge_batch(config, batch_id, settings)
+
+
+def _run_judge_batch(config: BenchmarkConfig, batch_id: str, settings) -> dict:
     _validate_credentials(config, "judge")
-    settings = config.settings(require_jadx=False)
     orchestrator = Orchestrator(settings)
     try:
         batch = orchestrator.state.get_batch(batch_id)
@@ -478,13 +527,19 @@ def run_judge_batch(config: BenchmarkConfig, batch_id: str) -> dict:
         raise ValueError("smoke Judge requires exactly one judge agent")
 
     with _batch_lock(settings.state_root, batch_id):
+        tests = orchestrator.state.batch_runs(batch_id, "test")
+        if any(RunPhase(item["phase"]) not in {RunPhase.SUBMITTED, RunPhase.FAILED} for item in tests):
+            raise ValueError("Test batch is still running; wait for it to finish before judging")
         sources = [
             item
-            for item in orchestrator.state.batch_runs(batch_id, "test")
+            for item in tests
             if RunPhase(item["phase"]) is RunPhase.SUBMITTED
         ]
-        if not sources:
-            raise ValueError(f"batch has no SUBMITTED Test runs: {batch_id}")
+        automatic = [
+            _unsubmitted_result(item, profile, settings.state_root)
+            for item in tests if RunPhase(item["phase"]) is RunPhase.FAILED
+            for profile in config.judge_agents
+        ]
         slots: queue.Queue[int] = queue.Queue()
         for slot in range(config.runtime.parallel):
             slots.put(slot)
@@ -503,12 +558,16 @@ def run_judge_batch(config: BenchmarkConfig, batch_id: str) -> dict:
         ) as pool:
             futures = [pool.submit(execute, source) for source in sources]
             grouped = [future.result() for future in futures]
-        attempts = [item for group in grouped for item in group]
+        attempts = [item for group in grouped for item in group] + automatic
         _append_judge_manifest(settings.state_root, batch_id, attempts)
     return {
         "batch_id": batch_id,
+        "runtime_ports": runtime_ports(settings),
+        "judge_csv": str(settings.state_root / "batches" / batch_id / "judge-results.csv"),
         "task_kind": batch["task_kind"],
         "source_submissions": len(sources),
+        "automatic_scores": sum(item.error is None for item in automatic),
+        "unscored_tests": len({item.source_run_id for item in automatic if item.error is not None}),
         "judge_attempts": [asdict(item) for item in attempts],
         "completed": sum(item.error is None for item in attempts),
         "failed": sum(item.error is not None for item in attempts),
@@ -526,6 +585,9 @@ def run_full_batch(
     if test_report["submitted"]:
         judge_report = run_judge_batch(config, str(test_report["batch_id"]))
     else:
+        if test_report.get("test_csv"):
+            test_csv = Path(test_report["test_csv"])
+            append_judge_csv(test_csv.parents[2], str(test_report["batch_id"]), [])
         judge_report = {
             "batch_id": test_report["batch_id"],
             "task_kind": test_report["task_kind"],

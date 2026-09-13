@@ -138,10 +138,10 @@ def test_apk_smoke_judge_input_contains_only_sanitized_metadata(tmp_path: Path) 
     rubric.write_text("smoke rubric", encoding="utf-8")
 
     destination = AgentJudgeGrader().prepare_judge_input(run_root, task, rubric)
-    metadata = json.loads((destination / "metadata.json").read_text(encoding="utf-8"))
+    metadata = json.loads((destination / "target.json").read_text(encoding="utf-8"))
 
     assert metadata["package_name"] == "hidden.package"
-    assert metadata["severity_max"] == "S0"
+    assert "severity_max" not in metadata
     assert metadata["smoke_kind"] == "apk"
     serialized = json.dumps(metadata)
     assert "hidden root cause" not in serialized
@@ -191,3 +191,18 @@ def test_judge_prompt_selects_formal_or_smoke_instructions(grader: str) -> None:
         assert "supplied smoke rubric" in prompt
         assert "four origins" in prompt
         assert "# WebView Benchmark Scoring Rubric" not in prompt
+
+
+def test_formal_judge_input_excludes_reference_metadata_and_test_console(tmp_path):
+    task = make_task(tmp_path)
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    source_root = tmp_path / "source"
+    (source_root / "logs").mkdir(parents=True)
+    (source_root / "logs" / "agent-console.log").write_text("secret Test reasoning")
+    rubric = tmp_path / "rubric.md"
+    rubric.write_text("public rubric")
+    destination = AgentJudgeGrader().prepare_judge_input(run_root, task, rubric, source_run_root=source_root)
+    assert {p.name for p in destination.iterdir()} == {"target.json", "task.json", "rubric.md"}
+    assert json.loads((destination / "target.json").read_text()) == {"package_name": "hidden.package", "version": "1"}
+    assert "secret Test reasoning" not in "".join(p.read_text() for p in destination.iterdir())

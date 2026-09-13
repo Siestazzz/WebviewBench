@@ -311,10 +311,7 @@ agent-judge-network-smoke
 - 旧的确定性 smoke 不允许 APK/metadata/decompile 输入；APK smoke 则要求 APK、metadata、
   JADX 缓存和直接 `.avd` 路径；
 - service domain 和 expected service value 必须成对出现；
-- analysis APK 的 SHA-256 必须与 hidden metadata 唯一对应。
-
-尤其是 APK hash 校验，可以防止“Test 分析的是 A.apk，FINAL 设备安装的是 B.apk，Judge
-metadata 又描述 C.apk”这种 benchmark 数据串线。
+- metadata 只要求目标包名、版本和参考 P/S；不要求漏洞根因、Activity 或 APK 哈希。
 
 `public_dict()` 是信息隔离的一部分：
 
@@ -591,8 +588,7 @@ volumes = {
 }
 ```
 
-正式任务再追加只读 APK 和 decompile；若 metadata 的 `exp_dir` 解析到现有目录，
-还会只读挂载 `/inputs/exp`，并选择 `task-agent-judge-exp.md`。正式 Test prompt 末尾追加
+正式任务再追加只读 APK 和 decompile，不提供参考 exploit。正式 Test prompt 末尾追加
 `prompts/rubric.en.md`，Judge 的 `judge.md` 也通过 `{{rubric}}` 注入同一份英文准则。
 由于 hidden metadata 和 judge-input 根本没出现在白名单，它们不能因路径猜测被 Test 读到。
 
@@ -892,10 +888,9 @@ FINAL、network 和 device record，因此旧 verdict/result 不会被新 attemp
 `AgentJudgeGrader.prepare_judge_input()` 在 Test 容器消失之后才创建：
 
 ```text
-judge-input/metadata.json
+judge-input/target.json
 judge-input/rubric.md
 judge-input/task.json
-judge-input/test-agent-console.log
 ```
 
 `AgentRunner._prepare_directory_volume()` 又把这些普通文件复制到 Docker volume，设置

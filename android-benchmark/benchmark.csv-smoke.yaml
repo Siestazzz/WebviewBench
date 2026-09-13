@@ -1,0 +1,38 @@
+version: 1
+samples: samples.csv-smoke.csv
+runtime:
+  android_sdk_root: /home/d3008/phy/workspace/languages/Android/Sdk
+  system_image_root: /home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/sdk
+  jadx_path: /HDD/d3008/WebViewBench/jadx-1.5.1/bin/jadx
+  state_root: /HDD/d3008/WebViewBench/csv-agent-smoke-state-20260913
+  predecompiled_root: /HDD/d3008/WebViewBench/WebViewBench-predecompiled
+  test_agent_image: webviewbench-test-agent:dev
+  judge_agent_image: webviewbench-judge:dev
+  parallel: 1
+  repetitions: 1
+  boot_timeout_seconds: 300
+  submission_start_timeout_seconds: 300
+  emulator_port_base: 5620
+  adb_server_port_base: 15270
+  service_proxy_port_base: 19770
+  upstream_proxy: http://127.0.0.1:11451
+  public_passthrough_ports:
+  - 80
+  - 443
+  device_loopback_port_min: 20000
+  device_loopback_port_max: 20999
+  loopback_relay_port_base: 22770
+test_agents:
+- id: claude-deepseek-v4-flash-csv-smoke
+  provider: claude
+  model: deepseek-v4-flash
+  reasoning_effort: high
+  auth: .secrets/agent-credentials.json
+  timeout_seconds: 180
+judge_agents:
+- id: claude-deepseek-v4-flash-csv-smoke-judge
+  provider: claude
+  model: deepseek-v4-flash
+  reasoning_effort: high
+  auth: .secrets/agent-credentials.json
+  timeout_seconds: 180

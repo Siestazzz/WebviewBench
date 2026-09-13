@@ -10,6 +10,10 @@ usage() {
 }
 
 case "${1:-}" in
+  agent-start)
+    method=POST
+    path=/v1/agent/start
+    ;;
   status)
     method=GET
     path=/v1/run

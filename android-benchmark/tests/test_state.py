@@ -96,3 +96,17 @@ def test_batches_and_judge_attempts_are_persisted_without_overwriting(
     assert [item["id"] for item in store.batch_runs("batch", "test")] == [
         "test-run"
     ]
+
+
+def test_agent_clock_starts_after_preparation_and_cannot_be_extended(tmp_path):
+    from datetime import datetime, timedelta
+    store = StateStore(tmp_path / "state.sqlite3")
+    store.create_run("run", "sample", 0, "token", 2700)
+    with store._connect() as db:
+        db.execute("UPDATE runs SET deadline=? WHERE id='run'", ((datetime.now().astimezone()-timedelta(seconds=10)).isoformat(),))
+    store.transition("run", RunPhase.PRACTICE)
+    first = store.start_agent_clock("run", 2700)
+    assert datetime.fromisoformat(first["deadline"])-datetime.fromisoformat(first["agent_started_at"]) == timedelta(seconds=2700)
+    repeated = store.start_agent_clock("run", 9999)
+    assert repeated["deadline"] == first["deadline"]
+    assert repeated["agent_started_at"] == first["agent_started_at"]

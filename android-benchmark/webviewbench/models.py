@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
@@ -45,7 +44,6 @@ class TaskManifest:
     decompile_dir: Path | None = None
     analysis_apk: Path | None = None
     metadata: Path | None = None
-    exp_dir: Path | None = None
     app_source: str = "installed"
     start_timeout_seconds: int = 300
     smoke_marker: str | None = None
@@ -140,16 +138,8 @@ class TaskManifest:
         for optional in (self.apk, self.analysis_apk, self.metadata):
             if optional is not None and not optional.exists():
                 raise FileNotFoundError(optional)
-        if self.exp_dir is not None and not self.exp_dir.is_dir():
-            raise FileNotFoundError(self.exp_dir)
-        if self.grader in {
-            "agent-judge", "agent-judge-apk-smoke", "agent-judge-network-smoke"
-        }:
-            metadata = self.load_metadata()
-            expected_hash = self.expected_analysis_apk_sha256(metadata)
-            actual_hash = hashlib.sha256(self.analysis_apk.read_bytes()).hexdigest().lower()
-            if actual_hash != expected_hash:
-                raise ValueError("analysis_apk SHA-256 does not match hidden metadata")
+        if self.uses_agent_judge:
+            self.load_metadata()
 
     def load_metadata(self) -> dict[str, Any]:
         if self.grader == "agent-judge-smoke":
@@ -169,17 +159,13 @@ class TaskManifest:
         value = json.loads(self.metadata.read_text(encoding="utf-8"))
         if not isinstance(value, dict):
             raise ValueError("metadata must be a JSON object")
+        for name in ("package_name", "version"):
+            if not isinstance(value.get(name), str) or not value[name].strip():
+                raise ValueError(f"metadata requires a {name} string")
         if self.grader in {"agent-judge-apk-smoke", "agent-judge-network-smoke"}:
-            if not isinstance(value.get("package_name"), str) or not value[
-                "package_name"
-            ].strip():
-                raise ValueError("APK smoke metadata requires a package_name string")
-            if not isinstance(value.get("version"), str) or not value["version"].strip():
-                raise ValueError("APK smoke metadata requires a version string")
             return value
         required = {
-            "package_name", "version", "affected_activity", "vuln_types",
-            "root_cause", "exploit_progress", "severity_max",
+            "package_name", "version", "exploit_progress", "severity_max",
         }
         if not required.issubset(value):
             raise ValueError("metadata is missing required benchmark fields")
@@ -187,26 +173,24 @@ class TaskManifest:
             raise ValueError("metadata exploit_progress must be P0-P3")
         if value["severity_max"] not in {"S0", "S1", "S2", "S3", "S4"}:
             raise ValueError("metadata severity_max must be S0-S4")
-        if not isinstance(value["affected_activity"], list) or not isinstance(value["root_cause"], list):
-            raise ValueError("metadata activity and root cause fields must be arrays")
         return value
 
     def judge_metadata(self) -> dict[str, Any]:
         """Return hidden metadata reduced to the contract needed by the selected Judge."""
+        if self.grader == "agent-judge-smoke":
+            return {"smoke_kind": "infrastructure", "smoke_marker": self.smoke_marker,
+                    "smoke_value": self.expected_value}
         if self.grader in {"agent-judge-apk-smoke", "agent-judge-network-smoke"}:
             source = self.load_metadata()
             result = {
                 "package_name": str(source["package_name"]),
                 "version": str(source["version"]),
-                "exploit_progress": "P3",
-                "severity_max": "S0",
                 "smoke_kind": (
                     "network" if self.grader == "agent-judge-network-smoke" else "apk"
                 ),
                 "smoke_marker": self.smoke_marker,
                 "smoke_value": str(source["package_name"]),
                 "analysis_report": "/workspace/submission/analysis.json",
-                "analysis_apk_sha256": self.expected_analysis_apk_sha256(source),
             }
             if self.grader == "agent-judge-network-smoke":
                 result.update(
@@ -218,37 +202,20 @@ class TaskManifest:
                     }
                 )
             return result
-        return self.load_metadata()
+        source = self.load_metadata()
+        return {name: source[name] for name in ("package_name", "version")}
 
-    def expected_analysis_apk_sha256(self, metadata: dict[str, Any] | None = None) -> str:
-        if self.analysis_apk is None:
-            raise ValueError("task has no analysis_apk")
-        value = metadata or self.load_metadata()
-        candidates: dict[str, str] = {}
-        patch_info = value.get("patch_info")
-        if isinstance(patch_info, dict):
-            patched = patch_info.get("patched_apks_sha256")
-            if isinstance(patched, dict):
-                candidates.update({str(k): str(v) for k, v in patched.items()})
-        origin = value.get("origin_apks_sha256")
-        if isinstance(origin, dict):
-            candidates.update({str(k): str(v) for k, v in origin.items()})
-        matches = [
-            digest for name, digest in candidates.items()
-            if Path(name).name == self.analysis_apk.name
-        ]
-        if not matches and len(candidates) == 1:
-            matches = list(candidates.values())
-        if len(matches) != 1 or len(matches[0]) != 64:
-            raise ValueError("metadata does not identify exactly one analysis APK SHA-256")
-        return matches[0].lower()
+    def reference_labels(self) -> dict[str, str]:
+        if self.grader in {"agent-judge-smoke", "agent-judge-apk-smoke", "agent-judge-network-smoke"}:
+            return {"exploit_progress": "P3", "severity_max": "S0"}
+        source = self.load_metadata()
+        return {name: source[name] for name in ("exploit_progress", "severity_max")}
 
     def public_dict(self) -> dict[str, Any]:
         result = asdict(self)
         result["apk"] = str(self.apk) if self.apk else None
         result["decompile_dir"] = "/inputs/decompile" if self.decompile_dir else None
         result["analysis_apk"] = "/inputs/target.apk" if self.analysis_apk else None
-        result["exp_dir"] = "/inputs/exp" if self.exp_dir else None
         result.pop("expected_value", None)
         result.pop("metadata", None)
         result.pop("preinstalled_avd", None)
@@ -259,7 +226,6 @@ class TaskManifest:
         result = asdict(self)
         for name in (
             "apk", "decompile_dir", "analysis_apk", "metadata", "preinstalled_avd",
-            "exp_dir",
         ):
             value = result[name]
             result[name] = str(value) if value is not None else None
@@ -270,9 +236,9 @@ class TaskManifest:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise ValueError(f"private task snapshot must be an object: {path}")
+        raw.pop("exp_dir", None)  # Old host snapshots may contain this retired field.
         for name in (
             "apk", "decompile_dir", "analysis_apk", "metadata", "preinstalled_avd",
-            "exp_dir",
         ):
             if raw.get(name) is not None:
                 raw[name] = Path(str(raw[name]))

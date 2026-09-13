@@ -8,8 +8,8 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
 
+from .run_names import new_run_id, resource_id
 from .agent import AgentRunner
 from .certificates import CertificateManager
 from .config import Settings
@@ -66,7 +66,11 @@ class Orchestrator:
     ) -> tuple[str, str]:
         if not 0 <= slot < self.settings.max_concurrency:
             raise ValueError(f"slot must be in [0, {self.settings.max_concurrency})")
-        run_id = uuid4().hex
+        snapshot = job_snapshot or {}
+        profile = snapshot.get("judge_agent" if run_kind == "judge" else "test_agent")
+        if profile is None and profile_id:
+            profile = {"id": profile_id}
+        run_id = new_run_id(run_kind, profile, task.id)
         token = secrets.token_urlsafe(32)
         run_root = self.settings.state_root / "runs" / run_id
         run_root.mkdir(parents=True)
@@ -213,6 +217,8 @@ class Orchestrator:
         control_url: str,
         codex_auth: Path | None = None,
         timeout_seconds: int = 600,
+        thinking: str = "",
+        thinking_budget: int | None = None,
     ) -> int:
         run = self.state.get_run(run_id)
         if RunPhase(run["phase"]) is not RunPhase.PRACTICE:
@@ -229,6 +235,8 @@ class Orchestrator:
             control_url,
             codex_auth,
             timeout_seconds,
+            thinking=thinking,
+            thinking_budget=thinking_budget,
             final_requested=lambda: RunPhase(
                 self.state.get_run(run_id)["phase"]
             ) is RunPhase.FINAL,
@@ -242,6 +250,8 @@ class Orchestrator:
         judge_provider: str = "claude",
         judge_model: str = "qwen3.7plus",
         judge_reasoning_effort: str = "high",
+        judge_thinking: str = "",
+        judge_thinking_budget: int | None = None,
         judge_timeout: int = 600,
         credentials: Path | None = None,
         codex_auth: Path | None = None,
@@ -291,6 +301,8 @@ class Orchestrator:
                             ),
                             submission_manifest=manifest,
                             attempt=attempt,
+                            thinking=judge_thinking,
+                            thinking_budget=judge_thinking_budget,
                         )
                         try:
                             start_execution = self._read_start_execution(evidence)
@@ -354,6 +366,8 @@ class Orchestrator:
         judge_provider: str,
         judge_model: str,
         judge_reasoning_effort: str,
+        judge_thinking: str = "",
+        judge_thinking_budget: int | None = None,
         judge_timeout: int,
         credentials: Path | None,
         codex_auth: Path | None,
@@ -429,6 +443,8 @@ class Orchestrator:
                     submission_manifest=manifest,
                     attempt=int(judge_run.get("attempt") or 1),
                     submission_root=source_root / "submission",
+                    thinking=judge_thinking,
+                    thinking_budget=judge_thinking_budget,
                 )
                 start_execution = self._read_start_execution(evidence)
                 result = self.agent_judge.finalize(
@@ -473,7 +489,7 @@ class Orchestrator:
                 device = self._device_from_run(run)
                 self.devices.destroy(device)
                 self.state.set_device(run_id, None)
-            self.devices.remove_network(f"wvb-{run_id[:12]}")
+            self.devices.remove_network(f"wvb-{resource_id(run_id, 12)}")
             phase = RunPhase(run["phase"])
             if RunPhase.FAILED in ALLOWED_TRANSITIONS[phase]:
                 self.state.transition(run_id, RunPhase.FAILED, error=error)

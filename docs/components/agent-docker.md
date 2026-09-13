@@ -37,7 +37,6 @@ Python 与 JADX 版本由构建参数控制；npm 安装的 Agent CLI 未指定�
 | 工作目录 | `/workspace` | start.sh 在 `/workspace/submission`；Judge CLI 在 `/judge-output` |
 | submission | `/workspace` rw，编写并排练提交 | source Test 的冻结 `/workspace/submission` ro |
 | 分析输入 | `/inputs/target.apk`、`/inputs/decompile` ro | 不挂载 |
-| 可选参考 exploit | `/inputs/exp` ro | 不挂载 |
 | 隐藏评分输入 | 不挂载 | `/judge-input` ro，来自临时 Docker volume |
 | 证据 | `/evidence` rw，对应 `practice-evidence/` | `/evidence` rw，对应本 attempt 的 `evidence/` |
 | 日志与状态 | `/logs`、`/state` rw | `/logs`、`/state` rw，使用独立的 Judge 目录 |
@@ -45,9 +44,7 @@ Python 与 JADX 版本由构建参数控制；npm 安装的 Agent CLI 未指定�
 | 请求审计 | 通过 `webviewbench requests` 查询 | `/run/requests.jsonl` ro（若存在） |
 | 控制 CLI | 只读挂载 `/usr/local/bin/webviewbench`，注入 run API/token | 不挂载，不注入 Test 控制 API/token |
 
-正式样本 metadata 的 `exp_dir` 相对于 metadata 所在目录解析，指向存在的目录时自动
-挂载 `/inputs/exp` 并选择 `task-agent-judge-exp.md`；缺失或目录不存在则使用普通任务模板。
-APK/network smoke 不启用这个输入。
+正式 Test 统一使用普通任务模板，不读取 `exp_dir`，不挂载参考 exploit。
 
 正式 Test prompt 为 `agent-base.md` + `agent-judge.md` + task prompt + `rubric.en.md`。
 正式 Judge 的 `judge.md` 通过 `{{rubric}}` 注入同一份英文评分准则；smoke 使用
@@ -129,6 +126,34 @@ Codex 使用 `codex exec --sandbox danger-full-access --json`，复制原生 ses
 
 Windows 启动脚本不是 Linux benchmark 入口。`run-agent.sh` 是可选的独立 APK 分析辅助
 脚本，不参与两阶段 benchmark 编排。
+
+## 批量预反编译与缓存复用
+
+在 `android-benchmark` 目录运行：
+
+```bash
+./scripts/precompile-apks --config benchmark.yaml --parallel 4 \
+  --report /HDD/d3008/WebViewBench/precompile-report.json
+```
+
+该命令仅准备配置中 samples CSV 的 APK，不启动模拟器或模型 Agent。正式全量 JADX
+默认使用 16 线程，每个 JVM 堆上限为 32 GiB；smoke 仍只生成资源并使用 4 线程。
+每个样本默认超时 1800 秒，可用 `--timeout` 调整，`--sample SAMPLEID` 可重复指定以重试
+个别样本。并行数独立于 `runtime.parallel`，控制台日志与 JSON 报告分别记录复用、生成和失败。
+单个样本失败不会中断其他样本，全部处理后只要存在失败便返回非零状态。
+
+输出沿用 `runtime.predecompiled_root/<sampleid>/` 和项目的 `build.json` / `.complete`
+标记。正式运行使用同一校验逻辑，核对 APK SHA256、JADX 版本和影响输出的参数；
+线程数不再导致缓存失效，实际构建参数仍保留。资源-only 的 smoke 缓存不能替代正式源码缓存。
+失败或超时的临时输出不会发布成成功缓存；已生成但含部分 JADX 错误的结果会记录错误状态。
+
+对于已备份正常 Java 的拖尾任务，可以指定 `--sample SAMPLEID` 和
+`--recover-sources-dir SNAPSHOT_ROOT`；备份结构是 `SNAPSHOT_ROOT/<sampleid>/sources/`。
+命令先完整执行 simple 模式，再恢复备份中的正常 Java，补齐剩余类。缓存记录实际 simple
+参数、原始 auto 参数、`recovery_strategy=auto-with-simple-completion` 和恢复的 Java 文件数。
+正式运行接受有明确恢复标记的混合结果；没有该标记的普通 simple 输出仍不会替代 auto 缓存。
+备份仅用于恢复构建，完成后的缓存复用不依赖备份目录。
+
 
 ## 镜像自检
 

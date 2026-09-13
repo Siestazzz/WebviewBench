@@ -161,3 +161,17 @@ def test_judge_stage_does_not_require_samples_test_auth_or_jadx(tmp_path: Path) 
     assert config.samples == ()
     assert config.judge_agents[0].auth == judge_auth
     assert config.settings(require_jadx=False).state_root == project / "state"
+
+
+def test_qoder_thinking_requires_budget_and_rejects_disabled_budget() -> None:
+    from webviewbench.config import AgentProfile
+
+    values = dict(id="qoder", provider="qodercn", model="Qwen3.7-Max",
+                  auth=Path("auth.json"), timeout_seconds=180)
+    profile = AgentProfile(**values, thinking="enabled", thinking_budget=8192)
+    assert profile.thinking_budget == 8192
+    with pytest.raises(ValueError, match="requires thinking_budget"):
+        AgentProfile(**values, thinking="enabled")
+    with pytest.raises(ValueError, match="must not set thinking_budget"):
+        AgentProfile(**values, thinking="disabled", thinking_budget=8192)
+    assert AgentProfile(**values, thinking="disabled").thinking_budget is None
