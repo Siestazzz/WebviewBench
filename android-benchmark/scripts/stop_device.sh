@@ -28,6 +28,7 @@ usage() {
 
 默认优雅停止模拟器并保存 Quick Boot snapshot，再清除全部运行态。
 AVD 名末尾的 .avd 可省略。
+--avd-home <目录> 使用指定 AVD 目录。
 --delete  停止后永久删除该 AVD 的 .avd 和 .ini
 EOF
 }
@@ -40,7 +41,7 @@ case "$1" in -h|--help) usage; exit 0 ;; -*) die "第一个参数必须是 AVD �
 AVD_NAME="$(normalize_name "$1")"; shift
 valid_name "$AVD_NAME" || die "非法 AVD 名 '$AVD_NAME'"
 while [ $# -gt 0 ]; do
-  case "$1" in --delete) DELETE=1; shift ;; -h|--help) usage; exit 0 ;; *) die "未知选项 '$1'" ;; esac
+  case "$1" in --avd-home) [ $# -ge 2 ] || die "--avd-home 缺少值"; AVD_HOME="$(realpath -e "$2")"; shift 2 ;; --delete) DELETE=1; shift ;; -h|--help) usage; exit 0 ;; *) die "未知选项 '$1'" ;; esac
 done
 
 mkdir -p "$LOCKS_ROOT" "$RUNS_ROOT"

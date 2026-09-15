@@ -88,6 +88,13 @@ symlinks. `exploit.sh` is not used.
 
 - Each run has one private Docker network, ADB server, filtered ADB gateway,
   emulator slot, CA, and proxy audit.
+- Wi-Fi uses the emulator's built-in backend (`-feature -WiFiPacketStream`),
+  avoiding the shared netsimd Wi-Fi service being terminated during another
+  run's process-group cleanup. Boot readiness also requires an Android active
+  default network within `boot_timeout_seconds`; public Internet validation is
+  not required. An offline clone enables Wi-Fi and explicitly selects AndroidWifi
+  once, recovering a template's saved no-Internet disable status without changing
+  the template. ADB and the HTTP/HTTPS proxy routes remain unchanged.
 - Test and Judge never share a live writable workspace. Judge sees the frozen
   submission read-only and receives hidden input only after Test exits.
 - Both images use uid 10001 and the same core paths. Test alone receives the APK,

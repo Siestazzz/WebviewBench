@@ -90,3 +90,53 @@ def test_pid_alive_rejects_zombie_state(monkeypatch: pytest.MonkeyPatch) -> None
         lambda self, **kwargs: "123 (qemu-system-x86) Z 1 2 3",
     )
     assert not HostEmulatorBackend._pid_alive(123)
+
+
+def test_ready_waits_for_default_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = HostEmulatorBackend.__new__(HostEmulatorBackend)
+    backend.settings = SimpleNamespace(boot_timeout_seconds=300)
+    networks = iter(["Active default network: none\n", "Active default network: 100\n"])
+    calls = []
+
+    def adb(port, *args):
+        if args[-1] == "get-state":
+            value = "device\n"
+        elif args[-1] == "sys.boot_completed":
+            value = "1\n"
+        elif args[-3:] == ("svc", "wifi", "enable"):
+            calls.append("enabled_wifi")
+            value = ""
+        elif args[-3:] == ("connect-network", "AndroidWifi", "open"):
+            calls.append("connected_wifi")
+            value = "Connection initiated\n"
+        else:
+            assert args[-2:] == ("dumpsys", "connectivity")
+            value = next(networks)
+        return subprocess.CompletedProcess(args, 0, value, "")
+
+    backend._adb = adb
+    backend.configure_reverse_proxy = lambda device: calls.append("configured")
+    monkeypatch.setattr(backend, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr("webviewbench.device.time.sleep", lambda seconds: calls.append("waited"))
+    backend.wait_ready(SimpleNamespace(adb_server_port=15037, serial="emulator-5580", emulator_pid=123))
+    assert calls == ["enabled_wifi", "connected_wifi", "waited", "configured"]
+
+
+def test_ready_reports_offline_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    from webviewbench.device import DeviceError
+
+    backend = HostEmulatorBackend.__new__(HostEmulatorBackend)
+    backend.settings = SimpleNamespace(boot_timeout_seconds=1)
+    clock = iter([0, 0, 2])
+    monkeypatch.setattr("webviewbench.device.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("webviewbench.device.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(backend, "_pid_alive", lambda pid: True)
+
+    def adb(port, *args):
+        value = "device\n" if args[-1] == "get-state" else "1\n" if args[-1] == "sys.boot_completed" else "Active default network: none\n"
+        return subprocess.CompletedProcess(args, 0, value, "")
+
+    backend._adb = adb
+    backend.configure_reverse_proxy = lambda device: pytest.fail("Offline device must not be handed off")
+    with pytest.raises(DeviceError, match="default network"):
+        backend.wait_ready(SimpleNamespace(adb_server_port=15037, serial="emulator-5580", emulator_pid=123))

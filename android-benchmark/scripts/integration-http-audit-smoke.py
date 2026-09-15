@@ -112,7 +112,8 @@ def main():
                 assert visible.count(device.serial) == 1, visible
                 execute("adb shell id")
                 execute("adb reverse tcp:20100 tcp:20101", success=False)
-                execute("adb -s emulator-5554 shell id", success=False)
+                other_serial = f"emulator-{int(device.serial.removeprefix('emulator-')) + 2}"
+                execute(f"adb -s {other_serial} shell id", success=False)
                 execute("printf audit-transfer >/tmp/audit-transfer; adb push /tmp/audit-transfer /data/local/tmp/audit-transfer; adb pull /data/local/tmp/audit-transfer /tmp/audit-transfer-back; cmp /tmp/audit-transfer /tmp/audit-transfer-back")
                 before = (run_root / "service/requests.jsonl").read_bytes()
                 # Existing private-target denial must remain, and must not enter audit.

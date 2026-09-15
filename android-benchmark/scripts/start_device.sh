@@ -54,6 +54,7 @@ usage() {
 
 AVD 不存在时自动从 base 创建；已存在时保留原数据。
 
+  --avd-home <目录>       使用指定目录内已有的 AVD
   --wipe                  清空已有 AVD 数据和 snapshot 后冷启动
   --cold-boot             跳过旧 snapshot 冷启动，关机时仍保存新 snapshot
   --copy-from <avd-name>  目标不存在时，完整复制一个已停止的 AVD 后启动
@@ -162,6 +163,7 @@ valid_name "$AVD_NAME" || die "非法 AVD 名 '$AVD_NAME'（仅允许字母、�
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --avd-home) [ $# -ge 2 ] || die "--avd-home 缺少值"; AVD_HOME="$(realpath -e "$2")"; [ -d "$AVD_HOME/$AVD_NAME.avd" ] || die "指定目录缺少已有 AVD $AVD_NAME"; shift 2 ;;
     --wipe) WIPE=1; shift ;;
     --cold-boot) COLD_BOOT=1; shift ;;
     --copy-from) [ $# -ge 2 ] || die "--copy-from 缺少值"; COPY_FROM="$2"; shift 2 ;;
@@ -231,9 +233,11 @@ fi
 
 [ -x "$EMULATOR" ] || die "找不到 emulator: $EMULATOR"
 [ -x "$ADB" ] || die "找不到 adb: $ADB"
+if [ ! -d "$AVD_HOME/$AVD_NAME.avd" ] && [ -z "$COPY_FROM" ]; then
 [ -d "$BASE_AVD" ] || die "runtime 尚未初始化 profile '$PROFILE'，缺少 base AVD: $BASE_AVD"
 [ -f "$RUNTIME_SDK/$PROFILE_IMAGE/system.img" ] || die "runtime 系统镜像不完整: $RUNTIME_SDK/$PROFILE_IMAGE"
 verify_instance_profile "$BASE_AVD"
+fi
 [[ "$BOOT_TIMEOUT" =~ ^[0-9]+$ ]] && (( BOOT_TIMEOUT >= 1 )) || die "--boot-timeout 必须是正整数"
 for value in "$ADB_PORT" "$EMU_PORT" "$SCRCPY_PORT"; do [ -z "$value" ] || valid_port "$value" || die "非法端口 '$value'"; done
 [ -z "$EMU_PORT" ] || (( EMU_PORT % 2 == 0 )) || die "emulator console 端口必须为偶数"
@@ -341,9 +345,9 @@ if [ "$WIPE" = 1 ]; then
 elif [ "$COLD_BOOT" = 1 ]; then
   BOOT_ARGS=(-no-snapshot-load)
 fi
-nohup "$EMULATOR" -avd "$AVD_NAME" -port "$EMU_PORT" -no-window -no-audio -no-boot-anim \
+nohup setsid "$EMULATOR" -avd "$AVD_NAME" -port "$EMU_PORT" -no-window -no-audio -no-boot-anim \
   -sysdir "$RUNTIME_SDK/$PROFILE_IMAGE" -gpu swiftshader_indirect \
-  -netdelay none -netfast "${BOOT_ARGS[@]}" -no-metrics \
+  -netdelay none -netfast -feature -WiFiPacketStream "${BOOT_ARGS[@]}" -no-metrics \
   >"$RUN_DIR/logs/emulator.stdout.log" 2>"$RUN_DIR/logs/emulator.stderr.log" \
   {AVD_LOCK_FD}>&- {ALLOC_LOCK_FD}>&- &
 EMU_PID=$!

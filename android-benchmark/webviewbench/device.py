@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -139,6 +140,10 @@ class HostEmulatorBackend:
                 "-no-boot-anim",
                 "-no-snapshot",
                 "-no-snapshot-save",
+                # Keep Wi-Fi inside this emulator. A shared netsimd child can
+                # lose its hostapd when another emulator's process group exits.
+                "-feature",
+                "-WiFiPacketStream",
                 "-gpu",
                 "swiftshader_indirect",
                 "-camera-back",
@@ -206,6 +211,8 @@ class HostEmulatorBackend:
 
     def wait_ready(self, device: DeviceRecord) -> None:
         deadline = time.monotonic() + self.settings.boot_timeout_seconds
+        booted = False
+        wifi_reconnected = False
         while time.monotonic() < deadline:
             if not self._pid_alive(device.emulator_pid):
                 raise DeviceError(f"emulator exited before boot: {device.serial}")
@@ -214,9 +221,29 @@ class HostEmulatorBackend:
                 device.adb_server_port, "-s", device.serial, "shell", "getprop", "sys.boot_completed"
             )
             if state.stdout.strip() == "device" and completed.stdout.strip() == "1":
-                self.configure_reverse_proxy(device)
-                return
+                booted = True
+                connectivity = self._adb(
+                    device.adb_server_port, "-s", device.serial,
+                    "shell", "dumpsys", "connectivity",
+                )
+                # Boot completion can precede Wi-Fi association. Do not hand an
+                # offline device to an agent that relies on Android's network state.
+                if re.search(r"Active default network:\s*\d+", connectivity.stdout):
+                    self.configure_reverse_proxy(device)
+                    return
+                if not wifi_reconnected:
+                    # A cloned template may remember AndroidWifi as permanently
+                    # disabled after failed Internet validation. Explicitly select
+                    # the emulator AP once; never change the source template.
+                    self._adb(device.adb_server_port, "-s", device.serial, "shell", "svc", "wifi", "enable")
+                    self._adb(
+                        device.adb_server_port, "-s", device.serial,
+                        "shell", "cmd", "wifi", "connect-network", "AndroidWifi", "open",
+                    )
+                    wifi_reconnected = True
             time.sleep(2)
+        if booted:
+            raise DeviceError(f"timed out waiting for default network on {device.serial}")
         raise DeviceError(f"timed out waiting for {device.serial}")
 
     def _install_curl(self, device: DeviceRecord) -> None:
