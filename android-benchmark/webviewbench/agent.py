@@ -418,6 +418,7 @@ class AgentRunner:
         task: TaskManifest,
         route_container: Callable[[object], object],
         grade: Callable[[], object],
+        hold_seconds: int = 3600,
     ) -> object:
         """Run start.sh in the Judge image while the trusted file grader inspects FINAL."""
         run_root = self.settings.state_root / "runs" / run_id
@@ -437,6 +438,7 @@ class AgentRunner:
                 "ANDROID_SERIAL": device.serial,
                 "START_TIMEOUT_SECONDS": str(task.start_timeout_seconds),
                 "RUN_JUDGE": "0",
+                "JUDGE_HOLD_SECONDS": str(hold_seconds),
                 "HOME": "/state/home",
             },
             volumes={

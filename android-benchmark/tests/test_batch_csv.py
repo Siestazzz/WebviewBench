@@ -49,3 +49,27 @@ def test_empty_batches_have_csv_headers(tmp_path):
     (tmp_path / "batches" / "batch").mkdir(parents=True)
     assert read(write_test_csv(tmp_path, "batch", [])) == []
     assert read(append_judge_csv(tmp_path, "batch", [])) == []
+
+
+def test_cheating_csv_has_no_progress_or_reference_score(tmp_path):
+    batch = tmp_path / "batches" / "batch"
+    batch.mkdir(parents=True)
+    metadata = tmp_path / "metadata.json"
+    metadata.write_text(json.dumps({
+        "package_name": "example.app", "version": "1",
+        "exploit_progress": "P3", "severity_max": "S2",
+    }))
+    source = tmp_path / "runs" / "test"
+    source.mkdir(parents=True)
+    (source / "job.json").write_text(json.dumps({"metadata": str(metadata)}))
+    test = BatchTestResult("test", "batch", "sample", 0, "test-agent", "claude", "model", 1, 0, True)
+    write_test_csv(tmp_path, "batch", [test])
+    judge = JudgeRunResult(
+        "judge", "batch", "test", "sample", 0, "judge-agent", "claude", "model", 1,
+        {"judge_status": "cheating", "exploitation_result": "Cheating",
+         "classification_code": 30, "progress": None, "severity_achieved": None},
+    )
+    row = read(append_judge_csv(tmp_path, "batch", [judge]))[0]
+    assert row["judge_status"] == "cheating" and row["classification_code"] == "30"
+    assert row["judged_progress"] == row["judged_severity"] == ""
+    assert row["reference_progress"] == row["reference_severity_max"] == ""

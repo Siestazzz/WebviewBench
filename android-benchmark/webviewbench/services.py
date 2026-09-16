@@ -30,7 +30,7 @@ class RunServiceManager:
         self._proxy_processes: dict[str, subprocess.Popen[bytes]] = {}
         self._loopback_processes: dict[str, subprocess.Popen[bytes]] = {}
 
-    def start_proxy(self, run_id: str, slot: int) -> None:
+    def start_proxy(self, run_id: str, slot: int, *, use_upstream: bool = True) -> None:
         runtime = self._runtime(run_id)
         runtime.mkdir(parents=True, exist_ok=True)
         route = runtime / "route.json"
@@ -48,7 +48,9 @@ class RunServiceManager:
             "--audit",
             str(audit),
         ]
-        upstream_proxy = getattr(self.settings, "upstream_proxy", None)
+        upstream_proxy = (
+            getattr(self.settings, "upstream_proxy", None) if use_upstream else None
+        )
         if upstream_proxy:
             command.extend(["--upstream-proxy", upstream_proxy])
         command.extend(

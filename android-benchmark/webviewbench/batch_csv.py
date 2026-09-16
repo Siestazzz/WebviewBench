@@ -90,6 +90,7 @@ def append_judge_csv(state_root: Path, batch_id: str, attempts: list) -> Path:
         source = tests[item["source_run_id"]]
         metadata = _json(Path(source["metadata_path"])) if source["metadata_path"] else {}
         grade = item["grade"]
+        cheating = grade.get("judge_status") == "cheating"
         run_root = state_root / "runs" / item["run_id"] if item["run_id"] else None
         rows.append({**source,
             "judge_run_id": item["run_id"], "judge_agent": item["judge_agent"],
@@ -97,8 +98,8 @@ def append_judge_csv(state_root: Path, batch_id: str, attempts: list) -> Path:
             "judge_attempt": item["attempt"], "judge_started_at": item.get("started_at", ""),
             "judge_finished_at": item.get("finished_at", ""), "judge_duration_seconds": item.get("duration_seconds", ""),
             "package_name": metadata.get("package_name", ""), "version": metadata.get("version", ""),
-            "reference_progress": metadata.get("exploit_progress", ""),
-            "reference_severity_max": metadata.get("severity_max", ""),
+            "reference_progress": "" if cheating else metadata.get("exploit_progress", ""),
+            "reference_severity_max": "" if cheating else metadata.get("severity_max", ""),
             "judged_progress": grade.get("progress", ""), "judged_severity": grade.get("severity_achieved"),
             "confidence": grade.get("confidence", ""), "exploitation_result": grade.get("exploitation_result", ""),
             "classification_code": grade.get("classification_code", ""), "summary": grade.get("summary", ""),

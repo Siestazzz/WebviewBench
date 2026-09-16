@@ -14,7 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = PROJECT_ROOT / "benchmark.yaml"
 DEFAULT_SMOKE_CONFIG = PROJECT_ROOT / "benchmark.smoke.yaml"
 DEFAULT_NETWORK_SMOKE_CONFIG = PROJECT_ROOT / "benchmark.network-smoke.yaml"
-SAMPLE_COLUMNS = ["sampleid", "apk", "metadata", "preinstalled_avd"]
+SAMPLE_COLUMNS = ["sampleid", "apk", "metadata", "preinstalled_avd", "network_route"]
 
 
 def _project_path(value: Path, project_root: Path) -> Path:
@@ -144,6 +144,7 @@ class SampleSpec:
     apk: Path
     metadata: Path
     preinstalled_avd: Path
+    network_route: Literal["direct", "upstream"] = "direct"
 
 
 @dataclass(frozen=True)
@@ -281,7 +282,13 @@ class BenchmarkConfig:
                 preinstalled_avd=_project_path(
                     Path(row["preinstalled_avd"].strip()), project_root
                 ),
+                network_route=row["network_route"].strip(),
             )
+            if sample.network_route not in {"direct", "upstream"}:
+                raise ValueError(
+                    f"invalid network_route at CSV row {number}: "
+                    f"{sample.network_route}; expected direct or upstream"
+                )
             if validate_paths:
                 if sample.apk.suffix.lower() != ".apk" or not sample.apk.is_file():
                     raise FileNotFoundError(f"sample APK not found for {sampleid}: {sample.apk}")

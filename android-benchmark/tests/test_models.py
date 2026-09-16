@@ -67,6 +67,7 @@ def test_agent_judge_metadata_is_validated_but_not_public(tmp_path: Path) -> Non
     assert "secret.package" not in public
     assert "secret root cause" not in public
     assert "S2" not in public
+    assert "network_route" not in task.public_dict()
 
 
 def test_apk_smoke_judge_metadata_is_sanitized(tmp_path: Path) -> None:

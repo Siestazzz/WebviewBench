@@ -133,8 +133,11 @@ generic Anthropic-compatible section or the legacy DeepSeek section:
 ## Running
 
 Copy the tracked examples to the ignored local configuration files. The samples CSV
-has exactly `sampleid,apk,metadata,preinstalled_avd`; all paths name the concrete
-file or AVD directory and relative paths are resolved from `android-benchmark/`.
+has exactly `sampleid,apk,metadata,preinstalled_avd,network_route`; all paths name
+the concrete file or AVD directory and relative paths are resolved from
+`android-benchmark/`. Set `network_route` to `direct` for host-direct app traffic
+or `upstream` for app traffic sent through `runtime.upstream_proxy`. The setting
+is hidden from the Test agent, and the delayed Judge reuses the same route.
 
 ```bash
 cp benchmark.example.yaml benchmark.yaml
@@ -153,6 +156,21 @@ grades every successful submission in that batch with the current `judge_agents`
 running it again creates new immutable attempts instead of overwriting results.
 `run` performs both stages with a barrier between them. Different submissions may
 be judged in parallel, while multiple Judges for the same submission run serially.
+Pass one or more `--source-run-id <test-run-id>` options to `judge` to score only
+selected submissions from a batch.
+
+To inspect a frozen submission without creating a Judge verdict, run the following
+in an interactive server terminal (using a config with the original state root):
+
+```bash
+./scripts/observe-submit --config benchmark.yaml --source-run-id <test-run-id>
+```
+
+This starts a fresh FINAL-style device, replays `start.sh` once, and keeps the
+device available until Enter or Ctrl-C. It publishes a temporary
+`manual-device-state/runs/<avd-name>/connection.json` compatible with the
+Windows `start-remote-scrcpy.ps1 <avd-name>` launcher. The observation is not
+scored and its ADB/scrcpy interaction must not be treated as Judge evidence.
 
 `./scripts/wvb test --smoke` reads `benchmark.smoke.yaml` and stops after frozen
 smoke submissions. `./scripts/wvb smoke` and `./scripts/wvb run --smoke` execute the
@@ -175,7 +193,7 @@ The relevant runtime network settings are centralized in the same YAML:
 
 ```yaml
 runtime:
-  upstream_proxy: http://127.0.0.1:11451  # or null for host-direct egress
+  upstream_proxy: http://127.0.0.1:7897  # or null for host-direct egress
   public_passthrough_ports: [80, 443]
   device_loopback_port_min: 20000
   device_loopback_port_max: 20999
@@ -183,9 +201,10 @@ runtime:
 ```
 
 Unregistered HTTP/HTTPS destinations are allowed only when their port is listed
-and DNS provides a public address. Loopback, private, link-local, CGNAT and
-reserved targets are rejected. Registered domains continue to route to the
-run-private submission backend and do not use public passthrough.
+and DNS provides a public address. Samples marked `direct` connect from the host;
+samples marked `upstream` use `runtime.upstream_proxy`. Loopback, private,
+link-local, CGNAT and reserved targets are rejected. Registered domains continue
+to route to the run-private submission backend and do not use public passthrough.
 
 For a real harmless network acceptance run:
 

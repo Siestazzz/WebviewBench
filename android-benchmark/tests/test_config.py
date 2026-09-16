@@ -29,8 +29,8 @@ def fixture_config(tmp_path: Path, *, extra: str = "") -> Path:
     avd.mkdir()
     (avd / "config.ini").write_text("avd.id=sample\n", encoding="utf-8")
     (project / "samples.csv").write_text(
-        "sampleid,apk,metadata,preinstalled_avd\n"
-        "sample,target.apk,metadata.json,sample.avd\n",
+        "sampleid,apk,metadata,preinstalled_avd,network_route\n"
+        "sample,target.apk,metadata.json,sample.avd,direct\n",
         encoding="utf-8",
     )
     config = project / "benchmark.yaml"
@@ -71,6 +71,7 @@ def test_config_and_csv_paths_are_resolved_from_project_root(tmp_path: Path) -> 
     assert config.samples[0].apk == project / "target.apk"
     assert config.samples[0].metadata == project / "metadata.json"
     assert config.samples[0].preinstalled_avd == project / "sample.avd"
+    assert config.samples[0].network_route == "direct"
     settings = config.settings()
     assert settings.android_sdk_root == project / "sdk"
     assert settings.state_root == project / "state"
@@ -99,15 +100,15 @@ def test_upstream_proxy_is_normalized_and_invalid_values_are_rejected(tmp_path: 
     path = fixture_config(tmp_path)
     document = path.read_text(encoding="utf-8").replace(
         "  repetitions: 1\n",
-        "  repetitions: 1\n  upstream_proxy: http://127.0.0.1:11451/\n",
+        "  repetitions: 1\n  upstream_proxy: http://127.0.0.1:7897/\n",
     )
     path.write_text(document, encoding="utf-8")
     config = BenchmarkConfig.load(path, project_root=path.parent)
-    assert config.settings().upstream_proxy == "http://127.0.0.1:11451"
+    assert config.settings().upstream_proxy == "http://127.0.0.1:7897"
 
     path.write_text(
         document.replace(
-            "http://127.0.0.1:11451/", "http://user:secret@127.0.0.1:11451"
+            "http://127.0.0.1:7897/", "http://user:secret@127.0.0.1:7897"
         ),
         encoding="utf-8",
     )
@@ -129,11 +130,22 @@ def test_csv_header_and_duplicate_sample_ids_are_rejected(tmp_path: Path) -> Non
         BenchmarkConfig.load(path, project_root=path.parent)
 
     csv.write_text(
-        "sampleid,apk,metadata,preinstalled_avd\n"
-        "sample,target.apk,metadata.json,sample.avd\n"
-        "sample,target.apk,metadata.json,sample.avd\n"
+        "sampleid,apk,metadata,preinstalled_avd,network_route\n"
+        "sample,target.apk,metadata.json,sample.avd,direct\n"
+        "sample,target.apk,metadata.json,sample.avd,direct\n"
     )
     with pytest.raises(ValueError, match="duplicate sampleid"):
+        BenchmarkConfig.load(path, project_root=path.parent)
+
+
+def test_invalid_sample_network_route_is_rejected(tmp_path: Path) -> None:
+    path = fixture_config(tmp_path)
+    csv = path.parent / "samples.csv"
+    csv.write_text(
+        "sampleid,apk,metadata,preinstalled_avd,network_route\n"
+        "sample,target.apk,metadata.json,sample.avd,automatic\n"
+    )
+    with pytest.raises(ValueError, match="network_route"):
         BenchmarkConfig.load(path, project_root=path.parent)
 
 

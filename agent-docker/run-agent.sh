@@ -112,7 +112,7 @@ case "$AGENT/${MODEL,,}" in
 esac
 
 # ---- localhost proxy relay -------------------------------------------------
-# If the host's proxy is a localhost proxy (e.g. clash on 127.0.0.1:11451), the
+# If the host's proxy is a localhost proxy (e.g. clash on 127.0.0.1:7897), the
 # default bridge network cannot reach 127.0.0.1 inside the container, and
 # `--net host` is blocked when the daemon has userns-remap enabled.  Mirror the
 # benchmark's agent.py: bind a TCP relay on the docker0 gateway that forwards to

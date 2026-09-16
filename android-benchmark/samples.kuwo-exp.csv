@@ -1,0 +1,2 @@
+sampleid,apk,metadata,preinstalled_avd,network_route
+CNVD-2026-29545,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29545/apk/酷我音乐_v12.1.8.0.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29545/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-04-test.avd,direct

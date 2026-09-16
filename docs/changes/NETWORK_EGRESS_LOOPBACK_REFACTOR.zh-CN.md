@@ -19,7 +19,7 @@ AVD localhost 默认留在设备内，仅通过 `webviewbench loopback` 建立�
 
 ```yaml
 runtime:
-  upstream_proxy: http://127.0.0.1:11451
+  upstream_proxy: http://127.0.0.1:7897
   public_passthrough_ports: [80, 443]
   device_loopback_port_min: 20000
   device_loopback_port_max: 20999

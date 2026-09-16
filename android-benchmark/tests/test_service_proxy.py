@@ -68,7 +68,9 @@ def upstream_proxy(tmp_path: Path, route: dict, address: tuple[str, int]) -> Pro
         route_path,
         tmp_path / "audit.jsonl",
         f"http://127.0.0.1:{address[1]}",
-        target_policy=lambda domain, port: domain,
+        # The security check may resolve a different address locally. The
+        # upstream proxy must still receive the original hostname.
+        target_policy=lambda domain, port: "203.0.113.10",
     )
 
 

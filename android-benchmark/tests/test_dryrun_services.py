@@ -65,7 +65,7 @@ def test_proxy_start_resets_route_and_passes_its_path(
 ) -> None:
     manager = make_manager(tmp_path)
     manager.settings.service_proxy_port_base = 19000
-    manager.settings.upstream_proxy = "http://127.0.0.1:11451"
+    manager.settings.upstream_proxy = "http://127.0.0.1:7897"
     manager._proxy_processes = {}
     commands: list[list[str]] = []
 
@@ -81,14 +81,39 @@ def test_proxy_start_resets_route_and_passes_its_path(
     )
     monkeypatch.setattr("webviewbench.services.time.sleep", lambda seconds: None)
 
-    manager.start_proxy("run1", 2)
+    manager.start_proxy("run1", 2, use_upstream=True)
     route = tmp_path / "runs" / "run1" / "service" / "route.json"
     assert commands[0][commands[0].index("--route") + 1] == str(route)
     assert commands[0][commands[0].index("--upstream-proxy") + 1] == (
-        "http://127.0.0.1:11451"
+        "http://127.0.0.1:7897"
     )
     assert json.loads(route.read_text(encoding="utf-8"))["backend"] is None
     assert (route.parent / "requests.jsonl").is_file()
+
+
+def test_direct_proxy_start_omits_upstream_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = make_manager(tmp_path)
+    manager.settings.service_proxy_port_base = 19000
+    manager.settings.upstream_proxy = "http://127.0.0.1:7897"
+    manager._proxy_processes = {}
+    commands: list[list[str]] = []
+
+    class Process:
+        pid = 1
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(
+        "webviewbench.services.subprocess.Popen",
+        lambda command, **kwargs: commands.append(command) or Process(),
+    )
+    monkeypatch.setattr("webviewbench.services.time.sleep", lambda seconds: None)
+
+    manager.start_proxy("run1", 2, use_upstream=False)
+    assert "--upstream-proxy" not in commands[0]
 
 
 def test_loopback_route_is_run_scoped_and_installs_adb_reverse(

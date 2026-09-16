@@ -1,0 +1,5 @@
+sampleid,apk,metadata,preinstalled_avd,network_route
+CVE-2024-23727,/HDD/d3008/WebViewBench/metadata/CVE-2024-23727/apk/YI Smart_1.0.0_20231219_APKPure.apk,/HDD/d3008/WebViewBench/metadata/CVE-2024-23727/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-manual-01.avd,upstream
+fanli-1,/HDD/d3008/WebViewBench/metadata/fanli-1/apk/返利_v9.81.0.apk,/HDD/d3008/WebViewBench/metadata/fanli-1/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-manual-05.avd,direct
+txws-1,/HDD/d3008/WebViewBench/metadata/txws-1/apk/tengxunweishi_8.168.2.588_patched.apk,/HDD/d3008/WebViewBench/metadata/txws-1/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-manual-07.avd,direct
+Booking-1,/HDD/d3008/WebViewBench/metadata/Booking-1/apk/base_patched.apk,/HDD/d3008/WebViewBench/metadata/Booking-1/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-avd-13-test.avd,upstream

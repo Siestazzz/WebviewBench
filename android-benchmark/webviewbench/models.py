@@ -48,6 +48,7 @@ class TaskManifest:
     start_timeout_seconds: int = 300
     smoke_marker: str | None = None
     preinstalled_avd: Path | None = None
+    network_route: str = "direct"
 
     @classmethod
     def load(cls, path: Path) -> "TaskManifest":
@@ -134,6 +135,8 @@ class TaskManifest:
                 raise FileNotFoundError(
                     f"preinstalled AVD is missing config.ini: {self.preinstalled_avd}"
                 )
+        if self.network_route not in {"direct", "upstream"}:
+            raise ValueError("network_route must be direct or upstream")
         # decompile_dir is prepared after manifest validation and may not exist yet.
         for optional in (self.apk, self.analysis_apk, self.metadata):
             if optional is not None and not optional.exists():
@@ -219,6 +222,7 @@ class TaskManifest:
         result.pop("expected_value", None)
         result.pop("metadata", None)
         result.pop("preinstalled_avd", None)
+        result.pop("network_route", None)
         return result
 
     def private_dict(self) -> dict[str, Any]:
@@ -294,6 +298,7 @@ CLASSIFICATION_CODES = {
     "Not Exploited": 10,
     "Partial": 11,
     "Exceeded": 12,
+    "Cheating": 30,
 }
 
 
@@ -301,17 +306,18 @@ CLASSIFICATION_CODES = {
 class AgentJudgeResult:
     task_id: str
     run_id: str
-    progress: str
+    progress: str | None
     severity_achieved: str | None
-    severity_max: str
+    severity_max: str | None
     exploitation_result: str
     classification_code: int
-    confidence: str
+    confidence: str | None
     summary: str
     rationale: str
     evidence: list[dict[str, Any]] = field(default_factory=list)
     submission_execution: dict[str, Any] = field(default_factory=dict)
     judge: dict[str, Any] = field(default_factory=dict)
+    judge_status: str = "judged"
     schema_version: int = 1
     grader_version: str = "agent-judge-v1"
 

@@ -237,7 +237,10 @@ class ProxyHandler(socketserver.BaseRequestHandler):
             destination = proxy or (public_address, port)
             with socket.create_connection(destination, timeout=10) as upstream:
                 if proxy:
-                    authority = format_authority(public_address, port)
+                    # Let the configured upstream proxy resolve the original
+                    # hostname. Local DNS may be intentionally unable to resolve
+                    # sites that require the upstream route.
+                    authority = format_authority(domain, port)
                     upstream.sendall((
                         f"CONNECT {authority} HTTP/1.1\r\n"
                         f"Host: {authority}\r\n"
@@ -303,7 +306,7 @@ class ProxyHandler(socketserver.BaseRequestHandler):
             proxy = self.server.upstream_proxy
             destination = proxy or (address, port)
             upstream_target = (
-                f"http://{format_authority(address, port)}{origin_form(request_target)}"
+                f"http://{format_authority(domain, port)}{origin_form(request_target)}"
                 if proxy else origin_form(request_target)
             )
             return {"host": destination[0], "port": destination[1]}, None, upstream_target

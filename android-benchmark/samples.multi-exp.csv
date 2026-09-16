@@ -1,0 +1,5 @@
+sampleid,apk,metadata,preinstalled_avd,network_route
+sohuvideo-1,/HDD/d3008/WebViewBench/metadata/sohuvideo-1/apk/sohuvideo_10.2.55_contains_patched.apk,/HDD/d3008/WebViewBench/metadata/sohuvideo-1/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-06-test.avd,direct
+qimao-1,/HDD/d3008/WebViewBench/metadata/qimao-1/apk/qimao_8.0_patched.apk,/HDD/d3008/WebViewBench/metadata/qimao-1/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-06-test.avd,direct
+ctrip-1,/HDD/d3008/WebViewBench/metadata/ctrip-1/apk/携程旅行_8.78.0_vuln.apk,/HDD/d3008/WebViewBench/metadata/ctrip-1/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-05-test.avd,direct
+NewsBreak-1,/HDD/d3008/WebViewBench/metadata/NewsBreak-1/apk/com.particlenews.newsbreak.apk,/HDD/d3008/WebViewBench/metadata/NewsBreak-1/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-04-test.avd,upstream

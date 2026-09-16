@@ -77,7 +77,8 @@ def test_loopback_only_final_installs_ca_before_submission_and_cleans_failures(t
         destroy=lambda *args: calls.append("destroy"), remove_network=lambda *args: calls.append("remove-network"))
     orchestrator.services = SimpleNamespace(
         _validate_submission=lambda path: {"port": 8080, "device_loopback_port": 20080},
-        start_proxy=lambda *args: calls.append("start-proxy"), cleanup=lambda *args: calls.append("cleanup"))
+            start_proxy=lambda *args, **kwargs: calls.append("start-proxy"),
+            cleanup=lambda *args: calls.append("cleanup"))
 
     def install(*args):
         calls.append("install-ca")

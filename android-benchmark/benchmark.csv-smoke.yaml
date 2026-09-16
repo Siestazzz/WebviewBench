@@ -15,7 +15,7 @@ runtime:
   emulator_port_base: 5620
   adb_server_port_base: 15270
   service_proxy_port_base: 19770
-  upstream_proxy: http://127.0.0.1:11451
+  upstream_proxy: http://127.0.0.1:7897
   public_passthrough_ports:
   - 80
   - 443

@@ -115,7 +115,7 @@ def test_formal_and_smoke_jobs_inject_direct_sample_inputs_and_templates(
     (prompts / "task-network-smoke.md").write_text(
         "network template", encoding="utf-8"
     )
-    sample_spec = SampleSpec("sample", apk, metadata, avd)
+    sample_spec = SampleSpec("sample", apk, metadata, avd, network_route="upstream")
     test = profile("test")
     judge = profile("judge")
     config = BenchmarkConfig(
@@ -154,6 +154,7 @@ def test_formal_and_smoke_jobs_inject_direct_sample_inputs_and_templates(
         assert task.metadata == metadata
         assert task.preinstalled_avd == avd
         assert task.decompile_dir == tmp_path / "decompiled" / "sample"
+        assert task.network_route == "upstream"
     assert formal.prompt == "formal template"
     assert formal.grader == "agent-judge"
     assert smoke.prompt == "smoke template"
@@ -176,6 +177,7 @@ def test_aggregate_exit_codes() -> None:
     assert aggregate_exit_code([result(11), result(11)]) == 11
     assert aggregate_exit_code([result(0), result(12)]) == 13
     assert aggregate_exit_code([result(0), result(20)]) == 20
+    assert aggregate_exit_code([result(30)]) == 30
 
 
 def test_judges_for_one_submission_run_serially_and_keep_attempts(

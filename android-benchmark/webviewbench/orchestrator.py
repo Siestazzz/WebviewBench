@@ -138,7 +138,11 @@ class Orchestrator:
             self.state.set_device(run_id, device.asdict())
             self.state.transition(run_id, RunPhase.PRACTICE)
             try:
-                self.services.start_proxy(run_id, int(run["slot"]))
+                self.services.start_proxy(
+                    run_id,
+                    int(run["slot"]),
+                    use_upstream=getattr(task, "network_route", "direct") == "upstream",
+                )
             except Exception:
                 self.devices.destroy(device)
                 self.devices.remove_network(device.docker_network)
@@ -409,7 +413,11 @@ class Orchestrator:
                     judge_run_id, int(judge_run["slot"]), task
                 )
                 self.state.set_device(judge_run_id, device.asdict())
-                self.services.start_proxy(judge_run_id, int(judge_run["slot"]))
+                self.services.start_proxy(
+                    judge_run_id,
+                    int(judge_run["slot"]),
+                    use_upstream=getattr(task, "network_route", "direct") == "upstream",
+                )
                 for domain in context.get("domains", []):
                     self.services.register_domain(judge_run_id, device, str(domain))
                 if manifest.get("device_loopback_port") is not None:

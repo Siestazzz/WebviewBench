@@ -49,6 +49,7 @@ class AgentJob:
             "apk": str(self.sample.apk),
             "metadata": str(self.sample.metadata),
             "preinstalled_avd": str(self.sample.preinstalled_avd),
+            "network_route": self.sample.network_route,
             "test_agent": profile_snapshot(self.test_agent),
             "repetition": self.repetition,
             "task_kind": self.task_kind,
@@ -174,6 +175,7 @@ def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
             else (APK_SMOKE_MARKER if smoke else None)
         ),
         preinstalled_avd=job.sample.preinstalled_avd,
+        network_route=job.sample.network_route,
     )
     task.validate()
     return task
@@ -508,12 +510,18 @@ def _unsubmitted_result(source: dict, profile: AgentProfile, state_root: Path) -
     )
 
 
-def run_judge_batch(config: BenchmarkConfig, batch_id: str) -> dict:
+def run_judge_batch(
+    config: BenchmarkConfig, batch_id: str, *, source_run_ids: set[str] | None = None
+) -> dict:
     with reserve_port_ranges(config.settings(require_jadx=False)) as settings:
-        return _run_judge_batch(config, batch_id, settings)
+        if source_run_ids is None:
+            return _run_judge_batch(config, batch_id, settings)
+        return _run_judge_batch(config, batch_id, settings, source_run_ids=source_run_ids)
 
 
-def _run_judge_batch(config: BenchmarkConfig, batch_id: str, settings) -> dict:
+def _run_judge_batch(
+    config: BenchmarkConfig, batch_id: str, settings, *, source_run_ids: set[str] | None = None
+) -> dict:
     _validate_credentials(config, "judge")
     orchestrator = Orchestrator(settings)
     try:
@@ -528,6 +536,11 @@ def _run_judge_batch(config: BenchmarkConfig, batch_id: str, settings) -> dict:
 
     with _batch_lock(settings.state_root, batch_id):
         tests = orchestrator.state.batch_runs(batch_id, "test")
+        if source_run_ids is not None:
+            unknown = source_run_ids - {str(item["id"]) for item in tests}
+            if unknown:
+                raise ValueError(f"Test runs not found in batch: {', '.join(sorted(unknown))}")
+            tests = [item for item in tests if str(item["id"]) in source_run_ids]
         if any(RunPhase(item["phase"]) not in {RunPhase.SUBMITTED, RunPhase.FAILED} for item in tests):
             raise ValueError("Test batch is still running; wait for it to finish before judging")
         sources = [
@@ -673,6 +686,9 @@ def main(raw_args: list[str] | None = None) -> None:
     )
     _config_argument(judge_parser)
     judge_parser.add_argument("--batch", required=True)
+    judge_parser.add_argument(
+        "--source-run-id", action="append", help="Judge only this Test run (repeatable)"
+    )
 
     smoke_parser = subparsers.add_parser(
         "smoke", help="compatibility full APK smoke"
@@ -743,7 +759,11 @@ def main(raw_args: list[str] | None = None) -> None:
             config, smoke=args.smoke, network_smoke=args.network_smoke
         )
     elif args.command == "judge":
-        report = run_judge_batch(config, args.batch)
+        report = run_judge_batch(
+            config,
+            args.batch,
+            source_run_ids=set(args.source_run_id) if args.source_run_id else None,
+        )
     else:
         report = run_full_batch(
             config,

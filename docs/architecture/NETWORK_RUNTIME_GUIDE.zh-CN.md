@@ -433,8 +433,9 @@ webviewbench service PORT
 11. proxy 逐请求向 requests.jsonl 写入 domain、request line、scheme 和 backend
 ```
 
-未注册域名会通过 `runtime.upstream_proxy`（若配置）或直连方式透明连接原目标；
-不写请求审计，代理不会为它签发证书或终止 TLS。
+未注册域名根据 samples CSV 的 `network_route` 选择出口：`direct` 直连，
+`upstream` 通过 `runtime.upstream_proxy`。该字段只控制 App 公网流量；
+Agent 调用模型的 HTTP(S) 代理保持独立。未注册请求不写请求审计，代理不会为它签发证书或终止 TLS。
 “域名已经注册但 backend 为 null”时返回 HTTP 403，避免申请域名
 在切换阶段意外泄漏到真实公网。上游代理拒绝 CONNECT 的 `kind=upstream-denied` 诊断写入 proxy console；TLS、
 socket、route 解析错误同样写入 proxy console 诊断日志，不进入 requests.jsonl。
@@ -443,7 +444,7 @@ socket、route 解析错误同样写入 proxy console 诊断日志，不进入 r
 
 ```yaml
 runtime:
-  upstream_proxy: http://127.0.0.1:11451  # 不需要时设为 null
+  upstream_proxy: http://127.0.0.1:7897  # 不需要时设为 null
   public_passthrough_ports: [80, 443]
   device_loopback_port_min: 20000
   device_loopback_port_max: 20999
@@ -454,8 +455,8 @@ runtime:
 或运行状态；需要认证的上游应通过本机无认证 relay 暴露给 benchmark。
 
 公网 ACL 会拒绝 loopback、私网、链路本地、CGNAT、保留地址和不在白名单中的端口，并记录
-`kind=target-denied` 到 proxy console，不写请求审计。使用上游代理时，CONNECT/HTTP 也发送到已校验的公网 IP，同时保留原始
-TLS SNI 或 `Host`，避免上游再次解析域名后绕过本地地址检查。普通 HTTP 会剥离
+`kind=target-denied` 到 proxy console，不写请求审计。使用上游代理时，本机先验证域名至少解析到一个
+公网地址，再把原始域名交给上游解析，避免本地受限 DNS 将国外站点解析到错误地址。普通 HTTP 会剥离
 `Proxy-Authorization`、`Proxy-Connection` 和其他 hop-by-hop 头，并强制单请求连接关闭；
 因此 keep-alive 的后续请求不会未经解析地穿过代理。
 
