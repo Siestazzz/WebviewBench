@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Read-only FINAL compatibility interface; never contacts the Test control API."""
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def main():
+    root = Path(os.environ.get("WEBVIEWBENCH_REPLAY_DIR", "/run/webviewbench"))
+    config = json.loads((root / "config.json").read_text())
+    args = sys.argv[1:]
+    command = args[0] if args else ""
+    expected = None
+    if command == "service":
+        expected = ["service", str(config.get("port"))] if config.get("port") is not None else None
+    elif command == "certificate":
+        if len(args) == 2 and args[1].lower().rstrip(".") in config.get("domains", []):
+            expected = args
+    elif command == "loopback":
+        mapping = config.get("loopback")
+        if mapping:
+            expected = ["loopback", str(mapping["device_port"]), str(mapping["service_port"])]
+    elif args == ["status"] or args == ["validate"]:
+        print(json.dumps({"phase": "FINAL", "frozen": True, **config}))
+        return 0
+    elif args == ["requests"]:
+        path = Path(os.environ.get("WEBVIEWBENCH_REQUESTS_LOG", "/run/requests.jsonl"))
+        requests = []
+        if path.is_file():
+            for line in path.read_text().splitlines()[-200:]:
+                try:
+                    requests.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass  # The proxy may be appending the last record.
+        print(json.dumps({"requests": requests}))
+        return 0
+    elif args == ["final"]:
+        print(json.dumps({"phase": "FINAL", "detail": "already replaying a frozen submission"}))
+        return 0
+    if args == expected:
+        result = {"phase": "FINAL", "confirmed": True, "command": command}
+        if command == "service":
+            result["port"] = config["port"]
+        elif command == "certificate":
+            result["domain"] = args[1].lower().rstrip(".")
+        elif command == "loopback":
+            result.update(config["loopback"])
+        print(json.dumps(result))
+        return 0
+    print(json.dumps({"code": "FROZEN_CONFIG_CONFLICT", "detail":
+                     "FINAL only confirms frozen registrations; use status to inspect the configuration"}), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"code": "REPLAY_CONFIG_UNAVAILABLE", "detail": str(exc)}), file=sys.stderr)
+        sys.exit(2)

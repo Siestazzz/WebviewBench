@@ -107,13 +107,7 @@ def observe(config: BenchmarkConfig, source_run_id: str) -> None:
             (source_root / "submission-context.json").read_text(encoding="utf-8")
         )
         manifest = orchestrator.services._validate_submission(source_root / "submission")
-        persisted_loopback = context.get("loopback")
-        expected_loopback = (
-            {"device_port": manifest["device_loopback_port"], "service_port": manifest["port"]}
-            if manifest.get("device_loopback_port") is not None else None
-        )
-        if persisted_loopback != expected_loopback:
-            raise ValueError("source loopback context does not match submission")
+        orchestrator.services.validate_network_context(manifest, context)
 
         run_id, _ = orchestrator.create_run(
             task, 0, {"source_run_id": source_run_id, "purpose": "observe-submit"},
@@ -123,6 +117,7 @@ def observe(config: BenchmarkConfig, source_run_id: str) -> None:
         device = None
         try:
             shutil.copytree(source_root / "submission", run_root / "submission")
+            shutil.copy2(source_root / "submission-context.json", run_root / "submission-context.json")
             device = orchestrator._allocate_device(run_id, 0, task)
             orchestrator.state.set_device(run_id, device.asdict())
             orchestrator.services.start_proxy(
@@ -159,6 +154,7 @@ def observe(config: BenchmarkConfig, source_run_id: str) -> None:
                         run_id, device, container, manifest, "final-judge"
                     ),
                     grade=hold_device,
+                    submission_manifest=manifest,
                     hold_seconds=86400,
                 )
             orchestrator.state.transition(run_id, RunPhase.COMPLETED)

@@ -65,7 +65,7 @@ def test_test_agent_prompt_contains_contract_but_no_hidden_metadata(tmp_path: Pa
     assert "The only executed entrypoint is start.sh" in prompt
     assert "submission-service" not in prompt
     assert "read-only in FINAL" in prompt
-    assert "Test control CLI are not available in FINAL" in prompt
+    assert "read-only webviewbench compatibility CLI" in prompt
     assert "During exploratory analysis, you may use ADB" in prompt
     assert "They must not use ADB, shell, su, run-as" in prompt
     assert "ordinary shared locations" in prompt

@@ -177,6 +177,23 @@ class Orchestrator:
             self.state.transition(run_id, RunPhase.SUBMITTED)
             return self.state.get_run(run_id)
 
+    def validate_submission(self, run_id: str) -> dict:
+        with self._run_lock(run_id):
+            if RunPhase(self.state.get_run(run_id)["phase"]) is not RunPhase.PRACTICE:
+                raise ValueError("validation is only allowed in PRACTICE")
+            return self.services.validate_submission(run_id)
+
+    def clear_practice_network(self, run_id: str, kind: str) -> dict:
+        with self._run_lock(run_id):
+            run = self.state.get_run(run_id)
+            if RunPhase(run["phase"]) is not RunPhase.PRACTICE:
+                raise ValueError("network changes are only allowed in PRACTICE")
+            if kind == "service":
+                return self.services.clear_practice_service(run_id)
+            if kind == "loopback":
+                return self.services.clear_practice_loopback(run_id, self._device_from_run(run))
+            raise ValueError("unknown network registration")
+
     def install_certificate(self, run_id: str, domain: str) -> dict:
         with self._run_lock(run_id):
             run = self.state.get_run(run_id)
@@ -349,6 +366,7 @@ class Orchestrator:
                             run_id, device, container, manifest, "final-judge"
                         ),
                         grade=grade_file,
+                        submission_manifest=manifest,
                     )
                 self.state.transition(run_id, RunPhase.COMPLETED)
                 return result.asdict()
@@ -398,17 +416,7 @@ class Orchestrator:
                 manifest = self.services._validate_submission(
                     source_root / "submission"
                 )
-                persisted_loopback = context.get("loopback")
-                manifest_loopback = (
-                    {
-                        "device_port": manifest.get("device_loopback_port"),
-                        "service_port": manifest.get("port"),
-                    }
-                    if manifest.get("device_loopback_port") is not None
-                    else None
-                )
-                if persisted_loopback != manifest_loopback:
-                    raise ValueError("source loopback context does not match submission")
+                self.services.validate_network_context(manifest, context)
                 device = self._allocate_device(
                     judge_run_id, int(judge_run["slot"]), task
                 )

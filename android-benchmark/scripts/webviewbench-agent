@@ -5,7 +5,7 @@ readonly API="${WEBVIEWBENCH_API:?WEBVIEWBENCH_API is not set}"
 readonly TOKEN="${WEBVIEWBENCH_TOKEN:?WEBVIEWBENCH_TOKEN is not set}"
 
 usage() {
-  echo "usage: webviewbench status|certificate DOMAIN|service PORT|loopback DEVICE_PORT SERVICE_PORT|requests|final" >&2
+  echo "usage: webviewbench status|certificate DOMAIN|service PORT|loopback DEVICE_PORT SERVICE_PORT|requests|validate|service-clear|loopback-clear|final" >&2
   exit 64
 }
 
@@ -40,6 +40,14 @@ case "${1:-}" in
   requests)
     method=GET
     path=/v1/site/requests
+    ;;
+  validate)
+    method=POST
+    path=/v1/submission/validate
+    ;;
+  service-clear|loopback-clear)
+    method=POST
+    path="/v1/${1%-clear}/clear"
     ;;
   final)
     method=POST

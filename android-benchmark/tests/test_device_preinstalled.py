@@ -106,7 +106,7 @@ def test_ready_waits_for_default_network(monkeypatch: pytest.MonkeyPatch) -> Non
         elif args[-3:] == ("svc", "wifi", "enable"):
             calls.append("enabled_wifi")
             value = ""
-        elif args[-3:] == ("connect-network", "AndroidWifi", "open"):
+        elif args[-3:] == ("su", "-c", "cmd wifi connect-network AndroidWifi open"):
             calls.append("connected_wifi")
             value = "Connection initiated\n"
         else:
@@ -127,7 +127,7 @@ def test_ready_reports_offline_device(monkeypatch: pytest.MonkeyPatch) -> None:
 
     backend = HostEmulatorBackend.__new__(HostEmulatorBackend)
     backend.settings = SimpleNamespace(boot_timeout_seconds=1)
-    clock = iter([0, 0, 2])
+    clock = iter([0, 0, 0, 0, 2])
     monkeypatch.setattr("webviewbench.device.time.monotonic", lambda: next(clock))
     monkeypatch.setattr("webviewbench.device.time.sleep", lambda seconds: None)
     monkeypatch.setattr(backend, "_pid_alive", lambda pid: True)
@@ -140,3 +140,34 @@ def test_ready_reports_offline_device(monkeypatch: pytest.MonkeyPatch) -> None:
     backend.configure_reverse_proxy = lambda device: pytest.fail("Offline device must not be handed off")
     with pytest.raises(DeviceError, match="default network"):
         backend.wait_ready(SimpleNamespace(adb_server_port=15037, serial="emulator-5580", emulator_pid=123))
+
+
+def test_wait_ready_retries_wifi_reconnect_within_boot_budget(monkeypatch):
+    from types import SimpleNamespace
+    from webviewbench.device import HostEmulatorBackend
+    backend = HostEmulatorBackend.__new__(HostEmulatorBackend)
+    backend.settings = SimpleNamespace(boot_timeout_seconds=40)
+    backend._pid_alive = lambda pid: True
+    elapsed = [0.0]
+    reconnects = []
+    configured = []
+    monkeypatch.setattr("webviewbench.device.time.monotonic", lambda: elapsed[0])
+    monkeypatch.setattr("webviewbench.device.time.sleep", lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds))
+    def adb(port, *args):
+        output = ""
+        if args[-1] == "get-state":
+            output = "device"
+        elif args[-1] == "sys.boot_completed":
+            output = "1"
+        elif args[-1] == "connectivity":
+            output = "Active default network: 100" if len(reconnects) >= 2 else "Active default network: none"
+        elif any("connect-network" in arg for arg in args):
+            assert args[-3:] == ("su", "-c", "cmd wifi connect-network AndroidWifi open")
+            reconnects.append(elapsed[0])
+        return SimpleNamespace(stdout=output)
+    backend._adb = adb
+    backend.configure_reverse_proxy = lambda device: configured.append(True)
+    backend.wait_ready(SimpleNamespace(emulator_pid=1, adb_server_port=1, serial="smoke"))
+    assert len(reconnects) == 2
+    assert reconnects[1] - reconnects[0] >= 15
+    assert configured == [True]

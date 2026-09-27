@@ -212,7 +212,7 @@ class HostEmulatorBackend:
     def wait_ready(self, device: DeviceRecord) -> None:
         deadline = time.monotonic() + self.settings.boot_timeout_seconds
         booted = False
-        wifi_reconnected = False
+        next_wifi_reconnect = 0.0
         while time.monotonic() < deadline:
             if not self._pid_alive(device.emulator_pid):
                 raise DeviceError(f"emulator exited before boot: {device.serial}")
@@ -231,16 +231,19 @@ class HostEmulatorBackend:
                 if re.search(r"Active default network:\s*\d+", connectivity.stdout):
                     self.configure_reverse_proxy(device)
                     return
-                if not wifi_reconnected:
+                if time.monotonic() >= next_wifi_reconnect:
                     # A cloned template may remember AndroidWifi as permanently
                     # disabled after failed Internet validation. Explicitly select
-                    # the emulator AP once; never change the source template.
+                    # the emulator AP periodically: Android can disable it again
+                    # while booting without Internet. Never change the template.
                     self._adb(device.adb_server_port, "-s", device.serial, "shell", "svc", "wifi", "enable")
                     self._adb(
                         device.adb_server_port, "-s", device.serial,
-                        "shell", "cmd", "wifi", "connect-network", "AndroidWifi", "open",
+                        # Android 13 restricts connect-network to root; adbd
+                        # remains the unprivileged shell for the agent.
+                        "shell", "su", "-c", "cmd wifi connect-network AndroidWifi open",
                     )
-                    wifi_reconnected = True
+                    next_wifi_reconnect = time.monotonic() + 15
             time.sleep(2)
         if booted:
             raise DeviceError(f"timed out waiting for default network on {device.serial}")

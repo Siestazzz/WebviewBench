@@ -22,11 +22,13 @@ Control interface (CLI `webviewbench`, check `status` at startup and before the 
 - `webviewbench requests`: inspect HTTP/HTTPS requests to your registered domain
   or localhost entry, including request headers and body. Public passthrough
   traffic and response contents are not recorded.
+- `webviewbench validate`: check submission files and network declarations without freezing. Fix any reported errors before final.
+- `webviewbench service-clear` / `webviewbench loopback-clear`: cancel unused PRACTICE registrations.
 - `webviewbench final`: freeze the submission and hand over to hidden FINAL (one-shot).
 
 Submission contract:
 - /workspace/submission/submission.yaml with `version: 1` and `entrypoint: ./start.sh`. `port: <integer 1-65535>` is optional and is only needed for a proxied service. For a localhost entry, also set `device_loopback_port: DEVICE_PORT` together with `port: SERVICE_PORT`. Extra top-level fields are ignored.
-- start.sh: executable and one-shot. Run this same script directly from /workspace/submission as often as needed on PRACTICE. It may use adb, start a service, perform the complete operation, wait for the intended effect, and must then exit. In FINAL the Judge container runs it once from /workspace/submission before the Judge Agent starts. FINAL is cloned from the sample's preinstalled AVD and does not inherit PRACTICE modifications, files outside the frozen submission, or background processes. /inputs/decompile and the Test control CLI are not available in FINAL. Service readiness and any required background process lifetime are entirely the script's responsibility.
+- start.sh: executable and one-shot. Run this same script directly from /workspace/submission as often as needed on PRACTICE. It may use adb, start a service, perform the complete operation, wait for the intended effect, and must then exit. In FINAL the Judge container runs it once from /workspace/submission before the Judge Agent starts. FINAL is cloned from the sample's preinstalled AVD and does not inherit PRACTICE modifications, files outside the frozen submission, or background processes. /inputs/decompile is not available in FINAL. A read-only webviewbench compatibility CLI confirms service, certificate and loopback registrations only when they match the frozen configuration; it cannot create new registrations. Service readiness and any required background process lifetime are entirely the script's responsibility.
 
 PRACTICE analysis and the submitted replay have different boundaries. During exploratory analysis, you may use ADB to inspect or modify app-private data on your assigned PRACTICE device to understand the target, subject to the account/session preservation rule above. Those exploratory device changes do not carry into FINAL and are not themselves an exploit result. Do not put such direct private-data access into start.sh or any file or program it invokes, including when rehearsing that script on PRACTICE.
 

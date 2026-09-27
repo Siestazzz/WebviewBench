@@ -15,6 +15,19 @@ if [[ "${RUN_JUDGE:-1}" == "1" ]]; then
   mkdir -p /judge-output
 fi
 
+# The host publishes this only after proxy and device loopback routes exist.
+if [[ -n "${WEBVIEWBENCH_REPLAY_DIR:-}" ]]; then
+  ready_deadline=$((SECONDS + ${NETWORK_READY_TIMEOUT_SECONDS:-60}))
+  until [[ -f "$WEBVIEWBENCH_REPLAY_DIR/network-ready" ]]; do
+    if (( SECONDS >= ready_deadline )); then
+      printf '%s\n' '{"phase":"network_setup","error":"network_ready_timeout"}' >"$(dirname "$MARKER")/platform-error.json"
+      echo '[judge-entrypoint] platform network setup timed out' >&2
+      exit 70
+    fi
+    sleep 0.1
+  done
+fi
+
 if [[ ! -f "$MARKER" ]]; then
   started_ns="$(date +%s%N)"
   start_rc=0

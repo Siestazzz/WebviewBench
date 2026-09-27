@@ -249,6 +249,41 @@ class AgentRunner:
             rubric=load_prompt(self.settings.project_root, "rubric.en").strip(),
         )
 
+    def _replay_volumes(self, run_root: Path, source: Path, manifest: dict) -> dict:
+        runtime = run_root / "replay-runtime"
+        runtime.mkdir(exist_ok=True)
+        runtime.chmod(0o755)
+        (runtime / "network-ready").unlink(missing_ok=True)
+        context_path = source.parent / "submission-context.json"
+        context = json.loads(context_path.read_text()) if context_path.is_file() else {}
+        (runtime / "config.json").write_text(json.dumps({**context, **manifest}))
+        (runtime / "config.json").chmod(0o644)
+        volumes = {
+            str(runtime): {"bind": "/run/webviewbench", "mode": "ro"},
+            str(self.settings.project_root / "scripts" / "webviewbench-final"):
+                {"bind": "/usr/local/bin/webviewbench", "mode": "ro"},
+            str(self.settings.project_root.parent / "agent-docker" / "judge-entrypoint.sh"):
+                {"bind": "/usr/local/bin/judge-entrypoint", "mode": "ro"},
+        }
+        requests_log = run_root / "service" / "requests.jsonl"
+        if requests_log.is_file():
+            volumes[str(requests_log)] = {"bind": "/run/requests.jsonl", "mode": "ro"}
+        return volumes
+
+    def _route_replay(self, run_root: Path, container, route_container: Callable) -> None:
+        try:
+            route_container(container)
+        except Exception as exc:
+            (run_root / "evidence" / "platform-error.json").write_text(json.dumps({
+                "phase": "network_setup", "error": "route_setup_failed", "detail": str(exc),
+            }))
+            raise
+        self._release_replay(run_root)
+
+    @staticmethod
+    def _release_replay(run_root: Path) -> None:
+        (run_root / "replay-runtime" / "network-ready").touch(mode=0o644)
+
     def run_judge(
         self,
         run_id: str,
@@ -289,6 +324,7 @@ class AgentRunner:
             "AGENT_THINKING_BUDGET": str(thinking_budget) if thinking_budget is not None else "",
             "AGENT_TIMEOUT_SECONDS": str(timeout_seconds),
             "AGENT_PROMPT": prompt,
+            "WEBVIEWBENCH_REPLAY_DIR": "/run/webviewbench",
             "START_TIMEOUT_SECONDS": str(task.start_timeout_seconds),
             "HOME": "/state/home",
         }
@@ -306,9 +342,9 @@ class AgentRunner:
         volumes[str(self.settings.project_root.parent / "agent-docker" / "entrypoint.sh")] = {
             "bind": "/usr/local/bin/agent-entrypoint", "mode": "ro"
         }
-        requests_log = run_root / "service" / "requests.jsonl"
-        if requests_log.is_file():
-            volumes[str(requests_log)] = {"bind": "/run/requests.jsonl", "mode": "ro"}
+        volumes.update(self._replay_volumes(
+            run_root, submission_root or (run_root / "submission"), submission_manifest
+        ))
         secret_volume = None
         input_volume = None
         container = None
@@ -368,7 +404,7 @@ class AgentRunner:
             self.docker.networks.get(device.docker_network).connect(container)
             started = time.monotonic()
             container.start()
-            route_container(container)
+            self._route_replay(run_root, container, route_container)
             deadline = started + full_timeout
             timed_out = False
             while time.monotonic() < deadline:
@@ -418,6 +454,7 @@ class AgentRunner:
         task: TaskManifest,
         route_container: Callable[[object], object],
         grade: Callable[[], object],
+        submission_manifest: dict,
         hold_seconds: int = 3600,
     ) -> object:
         """Run start.sh in the Judge image while the trusted file grader inspects FINAL."""
@@ -428,6 +465,7 @@ class AgentRunner:
         for path in (logs, evidence, state):
             path.mkdir(parents=True, exist_ok=True)
             path.chmod(0o777)
+        replay_volumes = self._replay_volumes(run_root, run_root / "submission", submission_manifest)
         container = self.docker.containers.create(
             self.settings.judge_image,
             name=f"wvb-judge-{resource_id(run_id, 10)}",
@@ -436,12 +474,14 @@ class AgentRunner:
             environment={
                 "ADB_SERVER_SOCKET": f"tcp:{device.docker_gateway}:5037",
                 "ANDROID_SERIAL": device.serial,
+                "WEBVIEWBENCH_REPLAY_DIR": "/run/webviewbench",
                 "START_TIMEOUT_SECONDS": str(task.start_timeout_seconds),
                 "RUN_JUDGE": "0",
                 "JUDGE_HOLD_SECONDS": str(hold_seconds),
                 "HOME": "/state/home",
             },
             volumes={
+                **replay_volumes,
                 str(run_root / "submission"): {
                     "bind": "/workspace/submission", "mode": "ro"
                 },
@@ -463,7 +503,7 @@ class AgentRunner:
         started = time.monotonic()
         try:
             container.start()
-            route_container(container)
+            self._route_replay(run_root, container, route_container)
             marker = evidence / "execution.json"
             deadline = started + task.start_timeout_seconds + 20
             while time.monotonic() < deadline and not marker.is_file():

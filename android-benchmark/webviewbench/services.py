@@ -7,6 +7,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -19,7 +20,9 @@ from .models import DeviceRecord
 
 
 class SubmissionError(RuntimeError):
-    pass
+    def __init__(self, detail: str, code: str = "SUBMISSION_INVALID"):
+        super().__init__(detail)
+        self.code = code
 
 
 class RunServiceManager:
@@ -120,6 +123,11 @@ class RunServiceManager:
         device_port: int,
         service_port: int,
     ) -> dict:
+        existing = self.loopback(run_id)
+        if existing and (existing["device_port"], existing["service_port"]) == (device_port, service_port):
+            process = self._loopback_processes.get(run_id)
+            if process is not None and process.poll() is None:
+                return existing
         containers = self.docker.containers.list(
             filters={
                 "label": [
@@ -221,30 +229,95 @@ class RunServiceManager:
         )
         return result
 
-    def freeze_submission(self, run_id: str) -> dict:
+    @staticmethod
+    def validate_network_context(manifest: dict, context: dict) -> None:
+        expected = (
+            {"device_port": manifest["device_loopback_port"], "service_port": manifest["port"]}
+            if manifest.get("device_loopback_port") is not None else None
+        )
+        if context.get("loopback") != expected:
+            raise SubmissionError(
+                f"submission loopback ports must match the PRACTICE registration: "
+                f"registered={context.get('loopback')}, declared={expected}. "
+                "Set port/device_loopback_port or cancel the unused mapping with webviewbench loopback-clear.",
+                "SUBMISSION_LOOPBACK_MISMATCH",
+            )
+        registered = context.get("service_port")
+        if registered is not None and registered != manifest.get("port"):
+            raise SubmissionError(
+                f"submission port must match the PRACTICE service: registered={registered}, "
+                f"declared={manifest.get('port')}. Set port or run webviewbench service-clear.",
+                "SUBMISSION_SERVICE_MISMATCH",
+            )
+
+    def submission_context(self, run_id: str) -> dict:
+        loopback = self.loopback(run_id)
+        route_path = self._runtime(run_id) / "route.json"
+        route = self._read_route(run_id) if route_path.exists() else {}
+        return {
+            "domains": list(self.certificates.registry(run_id).get("domains", [])),
+            "service_port": (route.get("backend") or {}).get("port"),
+            "loopback": ({"device_port": loopback["device_port"],
+                          "service_port": loopback["service_port"]} if loopback else None),
+        }
+
+    def validate_submission(self, run_id: str) -> dict:
         source = self.settings.state_root / "runs" / run_id / "workspace" / "submission"
         manifest = self._validate_submission(source)
-        if manifest.get("device_loopback_port") is not None:
-            loopback = self.loopback(run_id)
-            expected = (manifest["device_loopback_port"], manifest["port"])
-            actual = (loopback.get("device_port"), loopback.get("service_port"))
-            if expected != actual:
-                raise SubmissionError(
-                    "submission loopback ports must match the PRACTICE registration"
-                )
-        snapshot = self.settings.state_root / "runs" / run_id / "submission"
+        context = self.submission_context(run_id)
+        self.validate_network_context(manifest, context)
+        return {"valid": True, "manifest": manifest, "context": context}
+
+    def freeze_submission(self, run_id: str) -> dict:
+        checked = self.validate_submission(run_id)
+        root = self.settings.state_root / "runs" / run_id
+        snapshot = root / "submission"
         if snapshot.exists():
             raise SubmissionError("submission has already been frozen")
+        stage = Path(tempfile.mkdtemp(prefix=".submission-", dir=root))
+        committed = []
         try:
-            shutil.copytree(source, snapshot, symlinks=True)
-            (snapshot.parent / "submission-runtime.json").write_text(
-                json.dumps({"snapshot": str(snapshot), **manifest}, indent=2),
-                encoding="utf-8",
-            )
+            shutil.copytree(root / "workspace" / "submission", stage / "submission", symlinks=True)
+            # Validate the copy as well: a live agent may edit files while we copy.
+            manifest = self._validate_submission(stage / "submission")
+            self.validate_network_context(manifest, checked["context"])
+            for name, value in (
+                ("submission-context.json", checked["context"]),
+                ("submission-runtime.json", {"snapshot": str(snapshot), **manifest}),
+            ):
+                (stage / name).write_text(json.dumps(value, indent=2), encoding="utf-8")
+            # The run lock keeps readers out until all three are published.
+            for name in ("submission", "submission-context.json", "submission-runtime.json"):
+                (stage / name).replace(root / name)
+                committed.append(root / name)
         except Exception:
-            shutil.rmtree(snapshot, ignore_errors=True)
+            for path in committed:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
             raise
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
         return {"snapshot": snapshot, "manifest": manifest}
+
+    def clear_practice_service(self, run_id: str) -> dict:
+        route = self._read_route(run_id)
+        route["backend"] = None
+        self._write_route(run_id, route)
+        return {"service_port": None}
+
+    def clear_practice_loopback(self, run_id: str, device: DeviceRecord) -> dict:
+        mapping = self.loopback(run_id)
+        if mapping:
+            self.certificates.backend.adb(
+                device, "reverse", "--remove", f"tcp:{mapping['device_port']}", check=True
+            )
+        process = self._loopback_processes.pop(run_id, None)
+        if process is not None:
+            self._terminate_group(process.pid)
+        (self._runtime(run_id) / "loopback.json").unlink(missing_ok=True)
+        return {"loopback": None}
 
     def route_container(
         self, run_id: str, container, network_name: str, port: int | None, mode: str
@@ -336,19 +409,11 @@ class RunServiceManager:
 
     def freeze_submission_context(self, run_id: str) -> dict:
         """Persist the non-secret network context needed by delayed Judges."""
-        loopback = self.loopback(run_id)
-        context = {
-            "domains": list(self.certificates.registry(run_id).get("domains", [])),
-            "loopback": (
-                {
-                    "device_port": loopback["device_port"],
-                    "service_port": loopback["service_port"],
-                }
-                if loopback
-                else None
-            ),
-        }
         path = self.settings.state_root / "runs" / run_id / "submission-context.json"
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+        # Compatibility for older callers; new submissions freeze this in final.
+        context = self.submission_context(run_id)
         path.write_text(json.dumps(context, indent=2, sort_keys=True), encoding="utf-8")
         return context
 
@@ -370,8 +435,11 @@ class RunServiceManager:
             raise SubmissionError("submission exceeds file count or 100 MiB limit")
         manifest_path = source / "submission.yaml"
         if not manifest_path.is_file():
-            raise SubmissionError("submission.yaml is required")
-        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            raise SubmissionError("submission.yaml is required", "SUBMISSION_MANIFEST_MISSING")
+        try:
+            manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise SubmissionError("submission.yaml must be valid YAML") from exc
         required_manifest_fields = {"version", "entrypoint"}
         if not isinstance(manifest, dict) or not required_manifest_fields.issubset(manifest):
             raise SubmissionError(
@@ -386,11 +454,11 @@ class RunServiceManager:
         if not script.is_file() or not os.access(script, os.X_OK):
             raise SubmissionError("start.sh must exist and be executable")
         raw_port = manifest.get("port")
-        port = None if raw_port is None else int(raw_port)
+        port = self._port_value(raw_port, "port")
         if port is not None and not 1 <= port <= 65535:
             raise SubmissionError("submission port must be between 1 and 65535")
         raw_loopback = manifest.get("device_loopback_port")
-        device_loopback_port = None if raw_loopback is None else int(raw_loopback)
+        device_loopback_port = self._port_value(raw_loopback, "device_loopback_port")
         if device_loopback_port is not None:
             if port is None:
                 raise SubmissionError("device_loopback_port requires submission port")
@@ -407,6 +475,17 @@ class RunServiceManager:
         if device_loopback_port is not None:
             result["device_loopback_port"] = device_loopback_port
         return result
+
+    @staticmethod
+    def _port_value(value, field: str) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise SubmissionError(f"{field} must be an integer")
+        try:
+            return int(value)
+        except ValueError as exc:
+            raise SubmissionError(f"{field} must be an integer") from exc
 
     def loopback(self, run_id: str) -> dict | None:
         path = self._runtime(run_id) / "loopback.json"

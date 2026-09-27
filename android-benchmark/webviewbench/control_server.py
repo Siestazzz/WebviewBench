@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import json
 import threading
+import uuid
 from contextlib import AbstractContextManager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 
 from .run_names import resource_id
 from .models import RunPhase, TaskManifest
+from .services import SubmissionError
 
 
 class RunControlServer(AbstractContextManager["RunControlServer"]):
@@ -126,6 +128,13 @@ class RunControlServer(AbstractContextManager["RunControlServer"]):
                             owner.run_id, body["device_port"], body["service_port"]
                         )
                         kind = "api.loopback"
+                    elif self.path == "/v1/submission/validate":
+                        payload = owner.orchestrator.validate_submission(owner.run_id)
+                        kind = "api.validate"
+                    elif self.path in {"/v1/service/clear", "/v1/loopback/clear"}:
+                        network_kind = self.path.split("/")[2]
+                        payload = owner.orchestrator.clear_practice_network(owner.run_id, network_kind)
+                        kind = f"api.{network_kind}_clear"
                     elif self.path == "/v1/device/final":
                         run = owner.orchestrator.state.get_run(owner.run_id)
                         if RunPhase(run["phase"]) is RunPhase.FINAL:
@@ -144,12 +153,19 @@ class RunControlServer(AbstractContextManager["RunControlServer"]):
                         return
                     owner._audit(kind, payload)
                     self._json(200, payload)
+                except SubmissionError as exc:
+                    phase = owner.orchestrator.state.get_run(owner.run_id)["phase"]
+                    payload = {"code": exc.code, "detail": str(exc),
+                               "retryable": phase == RunPhase.PRACTICE, "phase": phase}
+                    owner._audit("api.validation_error", {"path": self.path, **payload})
+                    self._json(422, payload)
                 except (KeyError, ValueError) as exc:
                     owner._audit("api.conflict", {"path": self.path, "detail": str(exc)})
                     self._json(409, {"detail": str(exc)})
                 except Exception as exc:
-                    owner._audit("api.error", {"path": self.path, "detail": str(exc)})
-                    self._json(500, {"detail": "control operation failed"})
+                    event_id = uuid.uuid4().hex
+                    owner._audit("api.error", {"path": self.path, "detail": str(exc), "event_id": event_id})
+                    self._json(500, {"detail": "control operation failed", "event_id": event_id})
 
             def _authorize(self) -> bool:
                 scheme, _, supplied = self.headers.get("Authorization", "").partition(" ")

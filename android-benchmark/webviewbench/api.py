@@ -1,16 +1,27 @@
 from __future__ import annotations
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from .config import Settings
 from .models import RunPhase
 from .orchestrator import Orchestrator
+from .services import SubmissionError
 
 
 settings = Settings.load()
 orchestrator = Orchestrator(settings)
 app = FastAPI(title="WebViewBench control API", version="0.1.0")
+
+
+@app.exception_handler(SubmissionError)
+async def submission_error(request: Request, exc: SubmissionError) -> JSONResponse:
+    run = current_run(request.headers.get("Authorization", ""))
+    return JSONResponse(status_code=422, content={
+        "code": exc.code, "detail": str(exc), "phase": run["phase"],
+        "retryable": run["phase"] == RunPhase.PRACTICE,
+    })
 
 
 class CertificateRequest(BaseModel):
@@ -66,6 +77,31 @@ def register_practice_service(
 ) -> dict:
     try:
         return orchestrator.register_practice_service(str(run["id"]), request.port)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/v1/submission/validate")
+def validate_submission(run: dict = Depends(current_run)) -> dict:
+    try:
+        return orchestrator.validate_submission(str(run["id"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/v1/service/clear")
+def clear_service(run: dict = Depends(current_run)) -> dict:
+    return clear_network(run, "service")
+
+
+@app.post("/v1/loopback/clear")
+def clear_loopback(run: dict = Depends(current_run)) -> dict:
+    return clear_network(run, "loopback")
+
+
+def clear_network(run: dict, kind: str) -> dict:
+    try:
+        return orchestrator.clear_practice_network(str(run["id"]), kind)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

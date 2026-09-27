@@ -154,6 +154,7 @@ def main():
                 judge_id, final, task,
                 route_container=lambda container: orchestrator._route_submission_container(judge_id, final, container, manifest, "final-judge"),
                 grade=grade,
+                submission_manifest=manifest,
             )
             assert result.passed, result.asdict()
             orchestrator.state.transition(judge_id, RunPhase.COMPLETED)
