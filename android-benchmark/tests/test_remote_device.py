@@ -3,6 +3,7 @@ import json
 import os
 import shlex
 import subprocess
+import threading
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -345,3 +346,56 @@ def test_remote_pool_routes_slots_and_records_by_physical_identity(tmp_path, mon
         ('destroy', 'SERIAL_B', 1),
         ('remove_network', 'SERIAL_A', 'network-run'),
     ]
+
+
+def test_remote_pool_serializes_release_on_shared_adb_server(tmp_path, monkeypatch):
+    configs = tuple(
+        RemoteDeviceConfig(
+            id=name,
+            expected_serial=serial,
+            endpoint=f'192.0.2.{slot + 1}:5555',
+            ca_dir=tmp_path / 'ca',
+        )
+        for slot, (name, serial) in enumerate((('a', 'SERIAL_A'), ('b', 'SERIAL_B')))
+    )
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    second_entered = threading.Event()
+
+    class FakeBackend:
+        def __init__(self, settings, config, assigned_slot):
+            self.config = config
+            self.assigned_slot = assigned_slot
+            self.base_home = tmp_path / 'base'
+
+        def destroy(self, device):
+            if device.slot == 0:
+                first_entered.set()
+                assert release_first.wait(2)
+            else:
+                second_entered.set()
+
+    monkeypatch.setattr('webviewbench.remote_device.RemoteDeviceBackend', FakeBackend)
+    settings = SimpleNamespace(remote_devices=configs, remote_device=configs[0])
+    pool = RemoteDevicePoolBackend(settings)
+    devices = [
+        DeviceRecord(
+            f'run-{slot}', 1, slot, '', config.endpoint, 0, 15020, 0, 0,
+            '', '', str(tmp_path), backend='remote', physical_serial=config.expected_serial,
+        )
+        for slot, config in enumerate(configs)
+    ]
+    first = threading.Thread(target=pool.destroy, args=(devices[0],))
+    second = threading.Thread(target=pool.destroy, args=(devices[1],))
+
+    first.start()
+    assert first_entered.wait(1)
+    second.start()
+    assert not second_entered.wait(0.1)
+    release_first.set()
+    first.join(2)
+    second.join(2)
+
+    assert second_entered.is_set()
+    assert not first.is_alive()
+    assert not second.is_alive()

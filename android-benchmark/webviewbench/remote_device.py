@@ -10,6 +10,7 @@ import re
 import shlex
 import socket
 import subprocess
+import threading
 import time
 
 from .device import DeviceError, HostEmulatorBackend, DEVICE_PROXY_PORT
@@ -516,6 +517,12 @@ class RemoteDevicePoolBackend:
         self._by_identity = {
             backend.config.expected_serial: backend for backend in self.backends
         }
+        # Every phone in the pool uses the same host ADB server.  Concurrent
+        # release performs several transport-affecting operations (reverse
+        # removal, proxy restoration and force-stop); some adbd versions block
+        # all transports when those operations overlap.  Test execution stays
+        # parallel, while the short release sequence is serialized.
+        self._release_lock = threading.Lock()
         self.base_home = self.backends[0].base_home
 
     def prepare_base(self) -> None:
@@ -540,7 +547,8 @@ class RemoteDevicePoolBackend:
         return backend.allocate(run_id, generation, slot, task)
 
     def destroy(self, device):
-        return self._for_device(device).destroy(device)
+        with self._release_lock:
+            return self._for_device(device).destroy(device)
 
     def adb(self, device, *args, check=False):
         return self._for_device(device).adb(device, *args, check=check)
