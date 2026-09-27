@@ -187,3 +187,132 @@ def test_qoder_thinking_requires_budget_and_rejects_disabled_budget() -> None:
     with pytest.raises(ValueError, match="must not set thinking_budget"):
         AgentProfile(**values, thinking="disabled", thinking_budget=8192)
     assert AgentProfile(**values, thinking="disabled").thinking_budget is None
+
+
+def test_remote_config_accepts_blank_avd_and_only_requires_adb(tmp_path):
+    import json
+    from webviewbench.run import AgentJob, task_for_job
+    from webviewbench.models import TaskManifest
+    path = fixture_config(tmp_path)
+    project = path.parent
+    text = path.read_text().replace('  parallel: 2', '  parallel: 1')
+    text = text.replace('runtime:\n', '''runtime:
+  device_backend: remote
+  remote_device:
+    expected_serial: PHONE123
+    endpoint: 192.0.2.1:12345
+    ca_dir: ca
+    lease_root: leases
+''')
+    path.write_text(text)
+    csv=project/'samples.csv'
+    csv.write_text(csv.read_text().replace('sample.avd', ''))
+    (project/'sdk/emulator/emulator').unlink()
+    (project/'sdk/cmdline-tools/latest/bin/avdmanager').unlink()
+    (project/'ca').mkdir()
+    for name in ('ca.cert.pem', 'ca.key.pem'):
+        (project/'ca'/name).write_text('placeholder')
+    config = BenchmarkConfig.load(path, project_root=project)
+    assert config.samples[0].preinstalled_avd is None
+    assert config.settings().remote_device.ca_dir == project/'ca'
+    assert config.runtime.remote_device.lease_root == project/'leases'
+    (project/'metadata.json').write_text(json.dumps({'package_name':'org.example.target',
+        'version':'1','exploit_progress':'P3','severity_max':'S1'}))
+    (project/'prompts').mkdir()
+    (project/'prompts/task-agent-judge.md').write_text('Original prompt unchanged')
+    task=task_for_job(config,AgentJob(config.samples[0],config.test_agents[0],1))
+    assert task.prompt=='Original prompt unchanged'
+    assert task.preinstalled_avd is None and task.device_identity=='PHONE123'
+    snapshot=project/'task-private.json'
+    snapshot.write_text(json.dumps(task.private_dict()))
+    assert TaskManifest.load_private(snapshot)==task
+    assert 'device_identity' not in task.public_dict()
+    path.write_text(text.replace('  parallel: 1','  parallel: 2'))
+    with pytest.raises(ValueError,match='parallel: 1'):
+        BenchmarkConfig.load(path,project_root=project)
+
+
+def test_remote_pool_binds_samples_to_named_phones(tmp_path):
+    import json
+    from webviewbench.run import AgentJob, task_for_job
+
+    path = fixture_config(tmp_path)
+    project = path.parent
+    text = path.read_text().replace(
+        "runtime:\n",
+        """runtime:
+  device_backend: remote
+  remote_devices:
+    - id: phone_a
+      expected_serial: SERIAL_A
+      endpoint: 192.0.2.1:5555
+      ca_dir: ca
+      lease_root: leases
+    - id: phone_b
+      expected_serial: SERIAL_B
+      endpoint: 192.0.2.2:5555
+      ca_dir: ca
+      lease_root: leases
+""",
+    )
+    path.write_text(text)
+    (project / "ca").mkdir()
+    for name in ("ca.cert.pem", "ca.key.pem"):
+        (project / "ca" / name).write_text("placeholder")
+    (project / "metadata.json").write_text(json.dumps({
+        "package_name": "org.example.target",
+        "version": "1",
+        "exploit_progress": "P3",
+        "severity_max": "S1",
+    }))
+    (project / "samples.csv").write_text(
+        "sampleid,apk,metadata,preinstalled_avd,network_route,remote_device\n"
+        "sample,target.apk,metadata.json,,direct,phone_b\n",
+        encoding="utf-8",
+    )
+    (project / "prompts").mkdir()
+    (project / "prompts" / "task-agent-judge.md").write_text("pool task")
+    config = BenchmarkConfig.load(path, project_root=project)
+
+    assert config.runtime.parallel == 2
+    assert config.samples[0].remote_device_id == "phone_b"
+    assert [item.id for item in config.settings().remote_devices] == ["phone_a", "phone_b"]
+    task = task_for_job(config, AgentJob(config.samples[0], config.test_agents[0], 1))
+    assert task.device_identity == "SERIAL_B"
+
+    (project / "samples.csv").write_text(
+        "sampleid,apk,metadata,preinstalled_avd,network_route,remote_device\n"
+        "sample,target.apk,metadata.json,,direct,missing\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unknown remote_device"):
+        BenchmarkConfig.load(path, project_root=project)
+
+
+def test_remote_pool_requires_one_parallel_slot_per_phone(tmp_path):
+    path = fixture_config(tmp_path)
+    text = path.read_text().replace("  parallel: 2", "  parallel: 1").replace(
+        "runtime:\n",
+        """runtime:
+  device_backend: remote
+  remote_devices:
+    - id: phone_a
+      expected_serial: SERIAL_A
+      endpoint: 192.0.2.1:5555
+      ca_dir: ca
+    - id: phone_b
+      expected_serial: SERIAL_B
+      endpoint: 192.0.2.2:5555
+      ca_dir: ca
+""",
+    )
+    path.write_text(text)
+    with pytest.raises(ValueError, match="requires parallel: 2"):
+        BenchmarkConfig.load(path, project_root=path.parent)
+
+
+@pytest.mark.parametrize('endpoint', ['192.0.2.1', '192.0.2.1:0', 'host:65536', 'user@host:123', 'host:123/path'])
+def test_remote_rejects_invalid_connection_endpoint(endpoint):
+    from webviewbench.config import RemoteDeviceConfig
+    with pytest.raises(ValueError):
+        RemoteDeviceConfig(expected_serial='PHONE123', endpoint=endpoint, ca_dir=Path('ca'))

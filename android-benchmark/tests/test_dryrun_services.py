@@ -60,6 +60,23 @@ def test_submission_without_port_clears_proxy_backend(tmp_path: Path) -> None:
     assert route["backend"] is None
 
 
+def test_physical_domain_route_adds_direct_fallback(tmp_path: Path) -> None:
+    manager = make_manager(tmp_path)
+    manager.settings.service_proxy_port_base = 19000
+    calls = []
+    manager.certificates = SimpleNamespace(
+        registry=lambda run_id: {"domains": ["uc.cn.atk.test"]},
+        backend=SimpleNamespace(
+            configure_domain_routing=lambda *args: calls.append(args)
+        ),
+    )
+    device = SimpleNamespace(backend="remote", slot=2)
+    manager.route_direct_domains("run1", device, 18080)
+    assert calls == [
+        (device, ["uc.cn.atk.test"], {80, 443, 18080}, 19002)
+    ]
+
+
 def test_proxy_start_resets_route_and_passes_its_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

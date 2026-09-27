@@ -1,0 +1,9 @@
+sampleid,apk,metadata,preinstalled_avd,network_route,remote_device
+CNVD-2026-23052,/HDD/d3008/WebViewBench/metadata/CNVD-2026-23052/apk/芒果TV_9.3.0_vuln.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-23052/metadata.json,,direct,pixel3xl
+shorttv-1,/HDD/d3008/WebViewBench/metadata/shorttv-1/apk/patched_base.apk,/HDD/d3008/WebViewBench/metadata/shorttv-1/metadata.json,,direct,pixel3xl
+CNVD-2026-27239,/HDD/d3008/WebViewBench/metadata/CNVD-2026-27239/apk/zhuanzhuan_12.9.0_origin.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-27239/metadata.json,,direct,oneplus9
+ysp-1,/HDD/d3008/WebViewBench/metadata/ysp-1/apk/央视频_v3.3.9.26709.apk,/HDD/d3008/WebViewBench/metadata/ysp-1/metadata.json,,direct,oneplus9
+quark-1,/HDD/d3008/WebViewBench/metadata/quark-1/apk/夸克_v10.12.5.1100.apk,/HDD/d3008/WebViewBench/metadata/quark-1/metadata.json,,direct,pixel3xl_2
+Likee-1,/HDD/d3008/WebViewBench/metadata/Likee-1/apk/base_patched.apk,/HDD/d3008/WebViewBench/metadata/Likee-1/metadata.json,,direct,pixel3xl_2
+CNVD-2026-29540,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29540/apk/凤凰新闻_v8.03.0.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29540/metadata.json,,direct,pixel2xl
+txxw-1,/HDD/d3008/WebViewBench/metadata/txxw-1/apk/txxw_7.9.50_vuln.apk,/HDD/d3008/WebViewBench/metadata/txxw-1/metadata.json,,direct,pixel2xl

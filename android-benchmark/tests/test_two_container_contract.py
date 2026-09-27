@@ -22,6 +22,9 @@ def test_dockerfile_has_shared_base_and_exact_runtime_targets() -> None:
     assert 'org.webviewbench.image-role="test-agent"' in dockerfile
     assert 'org.webviewbench.image-role="judge"' in dockerfile
     assert "/workspace/submission /evidence /logs /state/home" in dockerfile
+    assert "iproute2" in dockerfile
+    assert "net-tools" in dockerfile
+    assert "libsmali-java" in dockerfile
 
 
 @pytest.mark.parametrize(
@@ -122,10 +125,10 @@ def test_finish_test_persists_context_and_releases_practice() -> None:
     orchestrator.finish_test("run")
     assert calls == [
         "context",
-        "cleanup",
         "destroy",
-        "remove-network",
         "clear-device",
+        "cleanup",
+        "remove-network",
         "transition:SUBMITTED",
     ]
 

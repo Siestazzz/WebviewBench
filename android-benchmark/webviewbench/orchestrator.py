@@ -15,6 +15,8 @@ from .certificates import CertificateManager
 from .config import Settings
 from .decompile import DecompileManager
 from .device import DeviceError, HostEmulatorBackend
+from .remote_device import RemoteDevicePoolBackend
+from .remote_certificates import RemoteCertificateManager
 from .grader import FileGrader
 from .judge import AgentJudgeGrader, JudgeVerdictError
 from .models import ALLOWED_TRANSITIONS, DeviceRecord, RunPhase, TaskManifest
@@ -26,12 +28,17 @@ class Orchestrator:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.state = StateStore(settings.database)
-        self.devices = HostEmulatorBackend(settings)
+        self.devices = (RemoteDevicePoolBackend(settings) if settings.device_backend == "remote"
+                        else HostEmulatorBackend(settings))
         self.agents = AgentRunner(settings)
         self.decompiler = DecompileManager(settings)
         self.certificates = CertificateManager(
             settings.state_root, self.devices, settings.service_proxy_port_base
         )
+        if settings.device_backend == "remote":
+            self.certificates = RemoteCertificateManager(
+                settings.state_root, self.devices, settings.service_proxy_port_base,
+                settings.remote_device.ca_dir)
         self.services = RunServiceManager(settings, self.certificates)
         self.grader = FileGrader()
         self.agent_judge = AgentJudgeGrader()
@@ -134,15 +141,33 @@ class Orchestrator:
             run = self.state.get_run(run_id)
             if RunPhase(run["phase"]) is not RunPhase.QUEUED:
                 raise ValueError("run is not queued")
-            device = self._allocate_device(run_id, int(run["slot"]), task)
+            slot = int(run["slot"])
+            proxy_started = False
+            if self.settings.device_backend == "remote":
+                # A physical phone must never point adb reverse at a port that
+                # is not listening yet. This also makes proxy readiness
+                # checkable during allocation.
+                self.services.start_proxy(
+                    run_id,
+                    slot,
+                    use_upstream=getattr(task, "network_route", "direct") == "upstream",
+                )
+                proxy_started = True
+            try:
+                device = self._allocate_device(run_id, slot, task)
+            except Exception:
+                if proxy_started:
+                    self.services.cleanup(run_id)
+                raise
             self.state.set_device(run_id, device.asdict())
             self.state.transition(run_id, RunPhase.PRACTICE)
             try:
-                self.services.start_proxy(
-                    run_id,
-                    int(run["slot"]),
-                    use_upstream=getattr(task, "network_route", "direct") == "upstream",
-                )
+                if not proxy_started:
+                    self.services.start_proxy(
+                        run_id,
+                        slot,
+                        use_upstream=getattr(task, "network_route", "direct") == "upstream",
+                    )
             except Exception:
                 self.devices.destroy(device)
                 self.devices.remove_network(device.docker_network)
@@ -168,12 +193,16 @@ class Orchestrator:
             if RunPhase(run["phase"]) is not RunPhase.FINAL:
                 raise ValueError("only a FINAL Test run can be submitted")
             self.services.freeze_submission_context(run_id)
-            self.services.cleanup(run_id)
             if run["device"]:
                 device = self._device_from_run(run)
+                # A physical phone still owns adb reverse mappings to the run
+                # service. Remove those mappings before stopping the listener;
+                # otherwise adbd can make the shared host ADB server abort.
                 self.devices.destroy(device)
-                self.devices.remove_network(device.docker_network)
                 self.state.set_device(run_id, None)
+            self.services.cleanup(run_id)
+            if run["device"]:
+                self.devices.remove_network(device.docker_network)
             self.state.transition(run_id, RunPhase.SUBMITTED)
             return self.state.get_run(run_id)
 
@@ -356,10 +385,7 @@ class Orchestrator:
                 self.state.transition(run_id, RunPhase.FAILED, error=str(exc))
                 raise
             finally:
-                self.services.cleanup(run_id)
-                self.devices.destroy(device)
-                self.devices.remove_network(device.docker_network)
-                self.state.set_device(run_id, None)
+                self._cleanup_after_grade(run_id, device)
 
     def grade_submission(
         self,
@@ -409,15 +435,24 @@ class Orchestrator:
                 )
                 if persisted_loopback != manifest_loopback:
                     raise ValueError("source loopback context does not match submission")
+                proxy_started = False
+                if getattr(self.settings, "device_backend", "avd") == "remote":
+                    self.services.start_proxy(
+                        judge_run_id,
+                        int(judge_run["slot"]),
+                        use_upstream=getattr(task, "network_route", "direct") == "upstream",
+                    )
+                    proxy_started = True
                 device = self._allocate_device(
                     judge_run_id, int(judge_run["slot"]), task
                 )
                 self.state.set_device(judge_run_id, device.asdict())
-                self.services.start_proxy(
-                    judge_run_id,
-                    int(judge_run["slot"]),
-                    use_upstream=getattr(task, "network_route", "direct") == "upstream",
-                )
+                if not proxy_started:
+                    self.services.start_proxy(
+                        judge_run_id,
+                        int(judge_run["slot"]),
+                        use_upstream=getattr(task, "network_route", "direct") == "upstream",
+                    )
                 for domain in context.get("domains", []):
                     self.services.register_domain(judge_run_id, device, str(domain))
                 if manifest.get("device_loopback_port") is not None:
@@ -483,24 +518,80 @@ class Orchestrator:
                     self.state.transition(judge_run_id, RunPhase.FAILED, error=str(exc))
                 raise
             finally:
-                self.services.cleanup(judge_run_id)
-                if device is not None:
-                    self.devices.destroy(device)
-                    self.devices.remove_network(device.docker_network)
-                    self.state.set_device(judge_run_id, None)
+                self._cleanup_after_grade(judge_run_id, device)
+
+    def _cleanup_after_grade(
+        self, run_id: str, device: DeviceRecord | None
+    ) -> None:
+        """Release grading resources without replacing the grading outcome."""
+        errors: list[dict[str, str]] = []
+        device_released = device is None
+        if device is not None:
+            try:
+                self.devices.destroy(device)
+                device_released = True
+            except Exception as exc:
+                errors.append({"stage": "device", "error": str(exc)})
+            if device_released:
+                try:
+                    self.state.set_device(run_id, None)
+                except Exception as exc:
+                    errors.append({"stage": "state", "error": str(exc)})
+        if device_released:
+            try:
+                self.services.cleanup(run_id)
+            except Exception as exc:
+                errors.append({"stage": "services", "error": str(exc)})
+        else:
+            errors.append({
+                "stage": "services",
+                "error": "cleanup skipped until device reverse mappings are removed",
+            })
+        if device is not None:
+            try:
+                self.devices.remove_network(device.docker_network)
+            except Exception as exc:
+                errors.append({"stage": "network", "error": str(exc)})
+        if errors:
+            try:
+                self.state.add_event(run_id, "cleanup.warning", {"errors": errors})
+            except Exception:
+                # Cleanup reporting must not replace an already persisted verdict.
+                pass
 
     def fail_and_cleanup(self, run_id: str, error: str) -> None:
         with self._run_lock(run_id):
             run = self.state.get_run(run_id)
-            self.services.cleanup(run_id)
+            cleanup_errors = []
+            device_released = not bool(run["device"])
             if run["device"]:
                 device = self._device_from_run(run)
-                self.devices.destroy(device)
-                self.state.set_device(run_id, None)
-            self.devices.remove_network(f"wvb-{resource_id(run_id, 12)}")
+                try:
+                    self.devices.destroy(device)
+                except Exception as exc:
+                    cleanup_errors.append(str(exc))
+                else:
+                    device_released = True
+                    self.state.set_device(run_id, None)
+            if device_released:
+                try:
+                    self.services.cleanup(run_id)
+                except Exception as exc:
+                    cleanup_errors.append(str(exc))
+            else:
+                cleanup_errors.append(
+                    "service cleanup skipped until device reverse mappings are removed"
+                )
+            try:
+                self.devices.remove_network(f"wvb-{resource_id(run_id, 12)}")
+            except Exception as exc:
+                cleanup_errors.append(str(exc))
             phase = RunPhase(run["phase"])
             if RunPhase.FAILED in ALLOWED_TRANSITIONS[phase]:
-                self.state.transition(run_id, RunPhase.FAILED, error=error)
+                detail = error
+                if cleanup_errors:
+                    detail += "; cleanup failed: " + "; ".join(cleanup_errors)
+                self.state.transition(run_id, RunPhase.FAILED, error=detail)
 
     def _allocate_device(
         self,
@@ -508,6 +599,8 @@ class Orchestrator:
         slot: int,
         task: TaskManifest,
     ) -> DeviceRecord:
+        if getattr(task, "device_backend", "avd") != getattr(getattr(self, "settings", None), "device_backend", "avd"):
+            raise DeviceError("task snapshot backend differs from configured device backend")
         for attempt in (1, 2):
             generation = self.state.next_generation(run_id)
             try:
@@ -519,6 +612,8 @@ class Orchestrator:
         raise AssertionError("device allocation retry loop did not return")
 
     def _rubric_for(self, task: TaskManifest) -> Path:
+        if task.grader == "agent-judge-webview-smoke":
+            return self.settings.project_root / "prompts" / "webview-smoke-rubric.md"
         if task.grader == "agent-judge-network-smoke":
             return self.settings.project_root / "prompts" / "network-smoke-rubric.md"
         if task.grader == "agent-judge-apk-smoke":
@@ -551,6 +646,12 @@ class Orchestrator:
             "device_ready": bool(run["device"] and run["device"].get("ready")),
             "device_generation": run["device"].get("generation") if run["device"] else None,
             "registered_domains": self.certificates.registry(run_id).get("domains", []),
+            "capabilities": {
+                "loopback": {
+                    "device_port_min": self.settings.device_loopback_port_min,
+                    "device_port_max": self.settings.device_loopback_port_max,
+                }
+            },
             "loopback": (
                 {
                     "device_port": loopback["device_port"],
@@ -577,6 +678,7 @@ class Orchestrator:
             manifest.get("port"),
             mode,
         )
+        self.services.route_direct_domains(run_id, device, manifest.get("port"))
         device_port = manifest.get("device_loopback_port")
         service_port = manifest.get("port")
         if device_port is not None and service_port is not None:

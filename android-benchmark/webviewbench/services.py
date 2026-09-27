@@ -152,7 +152,9 @@ class RunServiceManager:
     ) -> dict:
         if not self.settings.device_loopback_port_min <= device_port <= self.settings.device_loopback_port_max:
             raise ValueError(
-                "device loopback port must be inside the configured reserved range"
+                "device loopback port must be inside the configured reserved range "
+                f"{self.settings.device_loopback_port_min}-"
+                f"{self.settings.device_loopback_port_max}"
             )
         if not 1 <= service_port <= 65535:
             raise ValueError("loopback service port must be between 1 and 65535")
@@ -281,6 +283,20 @@ class RunServiceManager:
         self._write_route(run_id, route)
         return route["backend"]
 
+    def route_direct_domains(
+        self, run_id: str, device: DeviceRecord, service_port: int | None
+    ) -> None:
+        """Add a root-only direct route for physical apps that ignore HTTP proxy settings."""
+        if device.backend != "remote" or service_port is None:
+            return
+        domains = self.certificates.registry(run_id).get("domains", [])
+        if not domains:
+            return
+        proxy_port = self.settings.service_proxy_port_base + device.slot
+        self.certificates.backend.configure_domain_routing(
+            device, domains, {80, 443, int(service_port)}, proxy_port
+        )
+
     def requests(self, run_id: str, limit: int = 200) -> list[dict]:
         path = self._runtime(run_id) / "requests.jsonl"
         if not path.is_file():
@@ -401,7 +417,9 @@ class RunServiceManager:
                 <= getattr(settings, "device_loopback_port_max", 20999)
             ):
                 raise SubmissionError(
-                    "device_loopback_port is outside the configured reserved range"
+                    "device_loopback_port is outside the configured reserved range "
+                    f"{getattr(settings, 'device_loopback_port_min', 20000)}-"
+                    f"{getattr(settings, 'device_loopback_port_max', 20999)}"
                 )
         result = {"entrypoint": entrypoint, "port": port}
         if device_loopback_port is not None:

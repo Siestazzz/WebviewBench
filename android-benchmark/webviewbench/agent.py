@@ -227,6 +227,8 @@ class AgentRunner:
             contract_name = "agent-apk-smoke"
         elif task.grader == "agent-judge-network-smoke":
             contract_name = "agent-network-smoke"
+        elif task.grader == "agent-judge-webview-smoke":
+            contract_name = "agent-webview-smoke"
         else:
             contract_name = "agent-service"
         contract = load_prompt(self.settings.project_root, contract_name)
@@ -241,7 +243,7 @@ class AgentRunner:
     def _judge_prompt(self, task: TaskManifest) -> str:
         if task.grader in {
             "agent-judge-smoke", "agent-judge-apk-smoke",
-            "agent-judge-network-smoke",
+            "agent-judge-network-smoke", "agent-judge-webview-smoke",
         }:
             return load_prompt(self.settings.project_root, "judge-smoke")
         return load_prompt(

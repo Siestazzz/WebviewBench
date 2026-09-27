@@ -1,0 +1,81 @@
+sampleid,package_name,device_id,version_code,version_name,status,detail
+BUGCROWD-bf6f1ebf-df4f-410c-aaf0-e25b373b2f75,com.pinterest.twa,pixel3xl,3,1.0.2,installed,"Performing Streamed Install
+Success
+"
+CVE-2024-46965,allvideo.downloader.browser,pixel3xl,8,v1.6 RC1,installed,"Success
+"
+CNVD-2026-23052,com.hunantv.imgo.activity,pixel3xl,9300100,9.3.0,installed,"Performing Streamed Install
+Success
+"
+DuckDuckGo-1,com.duckduckgo.mobile.android,pixel3xl,52900000,5.290.0,missing_splits,缺少 requiredSplitTypes 指定的 base__abi、base__density；现有目录仅有 base APK，用户确认没有完整包
+Shopee-1,com.shopee.ph,pixel3xl,37926,3.79.26,installed,"Success
+"
+iHerb-1,com.iherb,pixel3xl,1020,12.7.0723,installed,"Performing Streamed Install
+Success
+"
+shorttv-1,live.shorttv.apps,pixel3xl,2973,2.24.0,installed,"Success
+"
+xigua-1,com.ss.android.article.video,pixel3xl,1046,10.4.6,installed,"Performing Streamed Install
+Success
+"
+CVE-2021-25448,com.samsung.android.visualars,oneplus9,12,1.0.0.3,installed,"Performing Streamed Install
+Success
+"
+CVE-2024-46966,mn.ikhgur.khotoch,oneplus9,43,1.0.42,installed,"Performing Streamed Install
+Success
+"
+CNVD-2026-27239,com.wuba.zhuanzhuan,oneplus9,12009000,12.9.0,installed,"Performing Streamed Install
+Success
+"
+FreeReels_2.3.11,com.freereels.app,oneplus9,200311001,2.3.11,installed,"Success
+"
+Zillow-1,com.zillow.android.zillowmap,oneplus9,128573,2026.57.0.128573,installed,"Success
+"
+maoyan-1,com.sankuai.movie,oneplus9,9081011,9.81.1,installed,"Performing Streamed Install
+Success
+"
+tabelog-1,com.kakaku.tabelog,pixel3xl,110600,11.6.0,installed,OnePlus 拆分包安装失败后，转至 Pixel 3 XL 安装成功
+ysp-1,com.cctv.yangshipin.app.androidp,oneplus9,303090,3.3.9.26709,installed,"Performing Streamed Install
+Success
+"
+CVE-2024-31974,com.solarized.firedown,pixel3xl_2,1076,1.0.76,installed,"Performing Streamed Install
+Success
+"
+CVE-2025-27388,com.heytap.health.international,pixel3xl_2,42211,4.22.11_56e8440_240612,installed,"Performing Streamed Install
+Success
+"
+CNVD-2026-29539,com.ifeng.newvideo,pixel3xl_2,73405,7.34.5,installed,"Performing Streamed Install
+Success
+"
+Likee-1,video.like,pixel3xl_2,7517,5.62.1,installed,"Performing Streamed Install
+Success
+"
+breaking-news-1,com.news.app.global,pixel3xl_2,137081364,13.7.2254.81364,installed,"Success
+"
+quark-1,com.quark.browser,pixel3xl_2,1100,10.12.5.1100,installed,"Performing Streamed Install
+Success
+"
+ticketmaster-1,com.ticketmaster.mobile.android.na,pixel3xl_2,417,273.4,installed,"Success
+"
+CVE-2023-43481,com.tcl.browser,pixel2xl,665022,6.65.022_dab24cc6_231221_gp,installed,"Performing Streamed Install
+Success
+"
+CVE-2026-13462,com.payrange.payrange,pixel2xl,1772,7.0.7,installed,"Performing Streamed Install
+Success
+"
+CNVD-2026-29540,com.ifeng.news2,pixel2xl,9320,8.03.0,installed,"Performing Streamed Install
+Success
+"
+ReelShort-1,com.newleaf.app.android.victor,pixel2xl,3855,3.8.55,installed,"Success
+"
+dainikbhaskar-1,com.ak.ta.dainikbhaskar.activity,pixel2xl,684,15.1.0,installed,"Performing Streamed Install
+Success
+"
+realtor-1,com.move.realtor,pixel2xl,1855594982,26.25.7,installed,"Success
+"
+txxw-1,com.tencent.news,pixel2xl,7950,7.9.50,installed,"Performing Streamed Install
+Success
+"
+Expedia-1,com.expediapartnercentral,,178460590,2026.30.1,incompatible,minSdkVersion=32；现有设备 API 30/31
+substack-1,com.substack.app,,101332,2.109.1,incompatible,minSdkVersion=32；现有设备 API 30/31
+tinder-1,com.tinder,,17270057,17.27.0,incompatible,minSdkVersion=32；现有设备 API 30/31

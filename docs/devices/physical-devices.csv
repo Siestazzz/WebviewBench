@@ -1,0 +1,5 @@
+device_id,name,expected_serial,last_known_endpoint,adb_server_port,android_version,api_level,abi,root_manager,enabled,planned_app_count,connection_status,installed_target_app_count
+pixel3xl,Pixel 3 XL,8BDY0XX4D,10.162.180.51:5555,15020,12,31,arm64-v8a,Magisk 30.7,true,9,root_enabled_adb_5555,8
+oneplus9,OnePlus 9,eac07095,10.162.215.87:5555,15020,11,30,arm64-v8a,APatch,true,8,root_enabled_adb_5555,7
+pixel3xl_2,Pixel 3 XL-2,8A3Y0EDF9,10.162.178.9:5555,15020,12,31,arm64-v8a,Magisk 30.7,true,8,root_enabled_adb_5555,7
+pixel2xl,Pixel 2 XL,711KPMZ0567027,10.162.129.216:5555,15020,11,30,arm64-v8a,Magisk 30.7,true,8,root_enabled_adb_5555,7

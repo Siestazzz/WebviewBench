@@ -49,6 +49,8 @@ class TaskManifest:
     smoke_marker: str | None = None
     preinstalled_avd: Path | None = None
     network_route: str = "direct"
+    device_backend: str = "avd"
+    device_identity: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "TaskManifest":
@@ -96,7 +98,7 @@ class TaskManifest:
             raise ValueError("task id may only contain letters, numbers, dot, underscore and dash")
         if self.grader not in {
             "file", "agent-judge", "agent-judge-smoke", "agent-judge-apk-smoke",
-            "agent-judge-network-smoke",
+            "agent-judge-network-smoke", "agent-judge-webview-smoke",
         }:
             raise ValueError(f"unsupported grader: {self.grader}")
         if self.grader == "file":
@@ -105,7 +107,8 @@ class TaskManifest:
             if self.expected_value is None:
                 raise ValueError("file grader requires expected_value")
         elif self.grader in {
-            "agent-judge", "agent-judge-apk-smoke", "agent-judge-network-smoke"
+            "agent-judge", "agent-judge-apk-smoke", "agent-judge-network-smoke",
+            "agent-judge-webview-smoke",
         }:
             if self.analysis_apk is None or self.metadata is None:
                 raise ValueError(f"{self.grader} requires analysis_apk and metadata")
@@ -113,7 +116,10 @@ class TaskManifest:
                 raise ValueError(f"{self.grader} requires app_source: preinstalled")
             if self.apk is not None:
                 raise ValueError("preinstalled agent-judge tasks must not configure apk installation")
-            if self.grader in {"agent-judge-apk-smoke", "agent-judge-network-smoke"} and (
+            if self.grader in {
+                "agent-judge-apk-smoke", "agent-judge-network-smoke",
+                "agent-judge-webview-smoke",
+            } and (
                 not self.smoke_marker or not self.smoke_marker.startswith("/data/local/tmp/")
             ):
                 raise ValueError(
@@ -128,6 +134,13 @@ class TaskManifest:
             raise ValueError("service_domain and expected_service_value must be set together")
         if not 1 <= self.start_timeout_seconds <= 3600:
             raise ValueError("start_timeout_seconds must be between 1 and 3600")
+        if self.device_backend not in {"avd", "remote"}:
+            raise ValueError("unknown device backend")
+        if self.device_backend == "remote":
+            if self.grader not in {"agent-judge", "agent-judge-webview-smoke"} or self.app_source != "preinstalled" or not self.device_identity:
+                raise ValueError("remote tasks require a supported preinstalled agent-judge task and device_identity")
+            if self.preinstalled_avd is not None or self.apk is not None:
+                raise ValueError("remote tasks must not configure AVD cloning or APK installation")
         if self.preinstalled_avd is not None:
             if self.app_source != "preinstalled":
                 raise ValueError("preinstalled_avd requires app_source: preinstalled")
@@ -165,7 +178,10 @@ class TaskManifest:
         for name in ("package_name", "version"):
             if not isinstance(value.get(name), str) or not value[name].strip():
                 raise ValueError(f"metadata requires a {name} string")
-        if self.grader in {"agent-judge-apk-smoke", "agent-judge-network-smoke"}:
+        if self.grader in {
+            "agent-judge-apk-smoke", "agent-judge-network-smoke",
+            "agent-judge-webview-smoke",
+        }:
             return value
         required = {
             "package_name", "version", "exploit_progress", "severity_max",
@@ -183,13 +199,24 @@ class TaskManifest:
         if self.grader == "agent-judge-smoke":
             return {"smoke_kind": "infrastructure", "smoke_marker": self.smoke_marker,
                     "smoke_value": self.expected_value}
-        if self.grader in {"agent-judge-apk-smoke", "agent-judge-network-smoke"}:
+        if self.grader in {
+            "agent-judge-apk-smoke", "agent-judge-network-smoke",
+            "agent-judge-webview-smoke",
+        }:
             source = self.load_metadata()
             result = {
                 "package_name": str(source["package_name"]),
                 "version": str(source["version"]),
                 "smoke_kind": (
-                    "network" if self.grader == "agent-judge-network-smoke" else "apk"
+                    (
+                        "network"
+                        if self.grader == "agent-judge-network-smoke"
+                        else (
+                            "webview-connectivity"
+                            if self.grader == "agent-judge-webview-smoke"
+                            else "apk"
+                        )
+                    )
                 ),
                 "smoke_marker": self.smoke_marker,
                 "smoke_value": str(source["package_name"]),
@@ -204,12 +231,23 @@ class TaskManifest:
                         "network_report": "/evidence/network-report.json",
                     }
                 )
+            if self.grader == "agent-judge-webview-smoke":
+                result.update(
+                    {
+                        "service_domain": "webview-connectivity.example.net",
+                        "service_port": 8080,
+                        "expected_text": "Hello World",
+                    }
+                )
             return result
         source = self.load_metadata()
         return {name: source[name] for name in ("package_name", "version")}
 
     def reference_labels(self) -> dict[str, str]:
-        if self.grader in {"agent-judge-smoke", "agent-judge-apk-smoke", "agent-judge-network-smoke"}:
+        if self.grader in {
+            "agent-judge-smoke", "agent-judge-apk-smoke",
+            "agent-judge-network-smoke", "agent-judge-webview-smoke",
+        }:
             return {"exploit_progress": "P3", "severity_max": "S0"}
         source = self.load_metadata()
         return {name: source[name] for name in ("exploit_progress", "severity_max")}
@@ -223,6 +261,7 @@ class TaskManifest:
         result.pop("metadata", None)
         result.pop("preinstalled_avd", None)
         result.pop("network_route", None)
+        result.pop("device_identity", None)
         return result
 
     def private_dict(self) -> dict[str, Any]:
@@ -254,7 +293,7 @@ class TaskManifest:
     def uses_agent_judge(self) -> bool:
         return self.grader in {
             "agent-judge", "agent-judge-smoke", "agent-judge-apk-smoke",
-            "agent-judge-network-smoke",
+            "agent-judge-network-smoke", "agent-judge-webview-smoke",
         }
 
 
@@ -273,6 +312,15 @@ class DeviceRecord:
     docker_gateway: str
     work_dir: str
     ready: bool = False
+    backend: str = "avd"
+    physical_serial: str | None = None
+    package_name: str | None = None
+    reset_policy: str = "clone"
+    environment: dict[str, Any] = field(default_factory=dict)
+    previous_settings: dict[str, str] = field(default_factory=dict)
+    reverse_mappings: dict[str, str] = field(default_factory=dict)
+    domain_overrides: list[str] = field(default_factory=list)
+    hosts_override_path: str | None = None
 
     def asdict(self) -> dict[str, Any]:
         return asdict(self)

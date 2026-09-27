@@ -1,0 +1,2 @@
+sampleid,apk,metadata,preinstalled_avd,network_route,remote_device
+CVE-2023-43481,"/HDD/d3008/WebViewBench/metadata/CVE-2023-43481/apk/com.tcl.browser_6.65.022_dab24cc6_231221_gp-665022_minAPI21(arm64-v8a,armeabi-v7a,x86,x86_64)(nodpi)_apkmirror.com.apk",/HDD/d3008/WebViewBench/metadata/CVE-2023-43481/metadata.json,,direct,pixel2xl

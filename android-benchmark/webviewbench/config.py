@@ -15,6 +15,7 @@ DEFAULT_CONFIG = PROJECT_ROOT / "benchmark.yaml"
 DEFAULT_SMOKE_CONFIG = PROJECT_ROOT / "benchmark.smoke.yaml"
 DEFAULT_NETWORK_SMOKE_CONFIG = PROJECT_ROOT / "benchmark.network-smoke.yaml"
 SAMPLE_COLUMNS = ["sampleid", "apk", "metadata", "preinstalled_avd", "network_route"]
+REMOTE_SAMPLE_COLUMNS = [*SAMPLE_COLUMNS, "remote_device"]
 
 
 def _project_path(value: Path, project_root: Path) -> Path:
@@ -22,9 +23,47 @@ def _project_path(value: Path, project_root: Path) -> Path:
     return value.resolve() if value.is_absolute() else (project_root / value).resolve()
 
 
+class RemoteDeviceConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str | None = None
+    expected_serial: str = Field(min_length=1, pattern=r"^[A-Za-z0-9._-]+$")
+    endpoint: str
+    ca_dir: Path
+    adb_server_port: int = Field(default=5037, ge=1, le=65535)
+    command_timeout_seconds: int = Field(default=30, ge=1, le=120)
+    # Shared across state roots/worktrees so the same phone cannot be double-booked.
+    lease_root: Path = Path.home() / ".local/state/webviewbench/device-leases"
+
+    @field_validator("id")
+    @classmethod
+    def valid_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value or any(
+            char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+            for char in value
+        ):
+            raise ValueError("remote device id may only contain letters, numbers, dot, underscore and dash")
+        return value
+
+    @field_validator("endpoint")
+    @classmethod
+    def valid_endpoint(cls, value: str) -> str:
+        parsed = urlsplit("//" + value)
+        if (not parsed.hostname or parsed.port is None or not 1 <= parsed.port <= 65535
+                or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment):
+            raise ValueError("remote endpoint must be host:port (the connection port, not pairing port)")
+        return value
+
+
 class RuntimeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    device_backend: Literal["avd", "remote"] = "avd"
+    remote_device: RemoteDeviceConfig | None = None
+    remote_devices: tuple[RemoteDeviceConfig, ...] = ()
     android_sdk_root: Path
     system_image_root: Path | None = None
     jadx_path: Path
@@ -44,6 +83,38 @@ class RuntimeConfig(BaseModel):
     device_loopback_port_min: int = Field(default=20000, ge=1024, le=65535)
     device_loopback_port_max: int = Field(default=20999, ge=1024, le=65535)
     loopback_relay_port_base: int = Field(default=22000, ge=1024, le=65535)
+
+    @model_validator(mode="after")
+    def validate_device(self) -> "RuntimeConfig":
+        if self.device_backend == "remote":
+            if self.remote_device is not None and self.remote_devices:
+                raise ValueError("configure either runtime.remote_device or runtime.remote_devices, not both")
+            devices = self.configured_remote_devices
+            if not devices:
+                raise ValueError("remote backend requires runtime.remote_device or runtime.remote_devices")
+            if self.parallel != len(devices):
+                raise ValueError(
+                    f"remote backend with {len(devices)} phone(s) requires parallel: {len(devices)}"
+                )
+            serials = [item.expected_serial for item in devices]
+            endpoints = [item.endpoint for item in devices]
+            if len(set(serials)) != len(serials):
+                raise ValueError("remote device expected_serial values must be unique")
+            if len(set(endpoints)) != len(endpoints):
+                raise ValueError("remote device endpoints must be unique")
+            if len(devices) > 1:
+                ids = [item.id for item in devices]
+                if any(item is None for item in ids):
+                    raise ValueError("every pooled remote device requires an id")
+                if len(set(ids)) != len(ids):
+                    raise ValueError("remote device ids must be unique")
+        elif self.remote_device is not None or self.remote_devices:
+            raise ValueError("remote_device/remote_devices require device_backend: remote")
+        return self
+
+    @property
+    def configured_remote_devices(self) -> tuple[RemoteDeviceConfig, ...]:
+        return self.remote_devices or ((self.remote_device,) if self.remote_device is not None else ())
 
     @field_validator("public_passthrough_ports")
     @classmethod
@@ -143,8 +214,9 @@ class SampleSpec:
     sampleid: str
     apk: Path
     metadata: Path
-    preinstalled_avd: Path
+    preinstalled_avd: Path | None
     network_route: Literal["direct", "upstream"] = "direct"
+    remote_device_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +265,20 @@ class BenchmarkConfig:
             runtime_paths["system_image_root"] = _project_path(
                 document.runtime.system_image_root, project_root
             )
+        if document.runtime.remote_device is not None:
+            remote = document.runtime.remote_device
+            runtime_paths["remote_device"] = remote.model_copy(update={
+                "ca_dir": _project_path(remote.ca_dir, project_root),
+                "lease_root": _project_path(remote.lease_root, project_root),
+            })
+        if document.runtime.remote_devices:
+            runtime_paths["remote_devices"] = tuple(
+                remote.model_copy(update={
+                    "ca_dir": _project_path(remote.ca_dir, project_root),
+                    "lease_root": _project_path(remote.lease_root, project_root),
+                })
+                for remote in document.runtime.remote_devices
+            )
         runtime = document.runtime.model_copy(update=runtime_paths)
         test_agents = tuple(
             profile.model_copy(update={"auth": _project_path(profile.auth, project_root)})
@@ -216,7 +302,16 @@ class BenchmarkConfig:
         samples = (
             ()
             if stage == "judge"
-            else cls._load_samples(samples_path, project_root, validate_samples)
+            else cls._load_samples(
+                samples_path,
+                project_root,
+                validate_samples,
+                remote_devices=(
+                    runtime.configured_remote_devices
+                    if runtime.device_backend == "remote"
+                    else ()
+                ),
+            )
         )
         return cls(
             path=config_path,
@@ -240,7 +335,11 @@ class BenchmarkConfig:
 
     @staticmethod
     def _load_samples(
-        path: Path, project_root: Path, validate_paths: bool
+        path: Path,
+        project_root: Path,
+        validate_paths: bool,
+        *,
+        remote_devices: tuple[RemoteDeviceConfig, ...] = (),
     ) -> tuple[SampleSpec, ...]:
         try:
             handle = path.open(encoding="utf-8-sig", newline="")
@@ -248,10 +347,16 @@ class BenchmarkConfig:
             raise FileNotFoundError(f"samples CSV not found: {path}") from exc
         with handle:
             reader = csv.DictReader(handle)
-            if reader.fieldnames != SAMPLE_COLUMNS:
+            remote = bool(remote_devices)
+            allowed_headers = [SAMPLE_COLUMNS]
+            if remote:
+                allowed_headers.append(REMOTE_SAMPLE_COLUMNS)
+            if reader.fieldnames not in allowed_headers:
+                expected = " or ".join(",".join(item) for item in allowed_headers)
                 raise ValueError(
-                    f"samples CSV header must be exactly {','.join(SAMPLE_COLUMNS)}: {path}"
+                    f"samples CSV header must be exactly {expected}: {path}"
                 )
+            has_remote_device = reader.fieldnames == REMOTE_SAMPLE_COLUMNS
             rows = list(reader)
         if not rows:
             raise ValueError(f"samples CSV must contain at least one sample: {path}")
@@ -261,9 +366,13 @@ class BenchmarkConfig:
         for number, row in enumerate(rows, start=2):
             if None in row:
                 raise ValueError(f"samples CSV row {number} contains extra columns")
+            optional = {"preinstalled_avd"} if remote else set()
+            if remote and len(remote_devices) == 1:
+                optional.add("remote_device")
             if any(
                 value is None or not isinstance(value, str) or not value.strip()
-                for value in row.values()
+                for key, value in row.items()
+                if key not in optional
             ):
                 raise ValueError(f"samples CSV row {number} contains an empty field")
             sampleid = row["sampleid"].strip()
@@ -275,14 +384,28 @@ class BenchmarkConfig:
             if sampleid in seen:
                 raise ValueError(f"duplicate sampleid in samples CSV: {sampleid}")
             seen.add(sampleid)
+            remote_device_id = (
+                row.get("remote_device", "").strip() if has_remote_device else None
+            ) or None
+            if remote:
+                device_ids = {item.id for item in remote_devices if item.id is not None}
+                if len(remote_devices) > 1 and remote_device_id is None:
+                    raise ValueError(
+                        f"samples CSV row {number} must select a remote_device"
+                    )
+                if remote_device_id is not None and remote_device_id not in device_ids:
+                    raise ValueError(
+                        f"unknown remote_device at CSV row {number}: {remote_device_id}"
+                    )
             sample = SampleSpec(
                 sampleid=sampleid,
                 apk=_project_path(Path(row["apk"].strip()), project_root),
                 metadata=_project_path(Path(row["metadata"].strip()), project_root),
                 preinstalled_avd=_project_path(
                     Path(row["preinstalled_avd"].strip()), project_root
-                ),
+                ) if row["preinstalled_avd"].strip() else None,
                 network_route=row["network_route"].strip(),
+                remote_device_id=remote_device_id,
             )
             if sample.network_route not in {"direct", "upstream"}:
                 raise ValueError(
@@ -296,9 +419,9 @@ class BenchmarkConfig:
                     raise FileNotFoundError(
                         f"sample metadata not found for {sampleid}: {sample.metadata}"
                     )
-                if sample.preinstalled_avd.suffix != ".avd" or not (
+                if not remote and (sample.preinstalled_avd is None or sample.preinstalled_avd.suffix != ".avd" or not (
                     sample.preinstalled_avd / "config.ini"
-                ).is_file():
+                ).is_file()):
                     raise FileNotFoundError(
                         f"preinstalled AVD not found for {sampleid}: {sample.preinstalled_avd}"
                     )
@@ -317,6 +440,9 @@ class Settings:
     system_image_root: Path
     predecompiled_root: Path
     jadx_path: Path | None
+    device_backend: str = "avd"
+    remote_device: RemoteDeviceConfig | None = None
+    remote_devices: tuple[RemoteDeviceConfig, ...] = ()
     max_concurrency: int = 1
     emulator_port_base: int = 5580
     adb_server_port_base: int = 15037
@@ -354,6 +480,13 @@ class Settings:
         runtime = config.runtime
         settings = cls(
             project_root=config.project_root,
+            device_backend=runtime.device_backend,
+            remote_device=(
+                runtime.configured_remote_devices[0]
+                if runtime.configured_remote_devices
+                else None
+            ),
+            remote_devices=runtime.configured_remote_devices,
             state_root=runtime.state_root,
             android_sdk_root=runtime.android_sdk_root,
             system_image_root=runtime.system_image_root or runtime.android_sdk_root,
@@ -391,7 +524,21 @@ class Settings:
             raise ValueError("runtime device loopback port range is reversed")
         if self.loopback_relay_port_base + self.max_concurrency - 1 > 65535:
             raise ValueError("runtime loopback relay port range exceeds 65535")
-        for required in (self.adb, self.emulator, self.avdmanager):
+        if self.device_backend == "remote":
+            devices = self.remote_devices or (
+                (self.remote_device,) if self.remote_device is not None else ()
+            )
+            if not devices or self.max_concurrency != len(devices):
+                raise ValueError("remote backend concurrency must equal the configured phone count")
+            ca_dirs = {item.ca_dir.resolve() for item in devices}
+            if len(ca_dirs) != 1:
+                raise ValueError("all pooled remote devices must use the same fixed CA directory")
+            for name in ("ca.cert.pem", "ca.key.pem"):
+                path = devices[0].ca_dir / name
+                if not path.is_file():
+                    raise FileNotFoundError(f"fixed phone CA is missing: {path}")
+        required_tools = (self.adb,) if self.device_backend == "remote" else (self.adb, self.emulator, self.avdmanager)
+        for required in required_tools:
             if not required.is_file():
                 raise FileNotFoundError(f"Android SDK tool not found: {required}")
         if require_jadx and (self.jadx_path is None or not self.jadx_path.is_file()):
