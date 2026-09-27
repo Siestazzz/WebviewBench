@@ -23,6 +23,24 @@ PROXY_SETTINGS = (
 )
 
 
+def normalize_previous_proxy(values: dict[str, str]) -> tuple[dict[str, str], bool]:
+    """Treat a stranded WebViewBench proxy as dirty runtime state, not baseline."""
+    managed = (
+        values.get("http_proxy") == f"127.0.0.1:{DEVICE_PROXY_PORT}"
+        and values.get("global_http_proxy_port") == str(DEVICE_PROXY_PORT)
+        and values.get("global_http_proxy_host") in {"127.0.0.1", "null", ""}
+    )
+    if not managed:
+        return values, False
+    return {
+        "global_http_proxy_host": "null",
+        "global_http_proxy_port": "null",
+        "global_proxy_pac_url": "null",
+        "global_http_proxy_exclusion_list": "null",
+        "http_proxy": ":0",
+    }, True
+
+
 class RemoteDeviceError(DeviceError):
     def __str__(self):
         return "remote_device_error: " + super().__str__()
@@ -226,7 +244,15 @@ class RemoteDeviceBackend(HostEmulatorBackend):
                                   'ca_sha256': fingerprint, 'magisk_version': magisk_version,
                                   'curl_version': curl_version, 'login_check': 'manual_precondition',
                                   'reset_policy': 'force_stop_or_disable', 'device_identity': device.physical_serial}
-            device.previous_settings = {key: self._shell(device, 'settings', 'get', 'global', key) for key in PROXY_SETTINGS}
+            observed_proxy = {
+                key: self._shell(device, 'settings', 'get', 'global', key)
+                for key in PROXY_SETTINGS
+            }
+            device.previous_settings, recovered_proxy = normalize_previous_proxy(
+                observed_proxy
+            )
+            if recovered_proxy:
+                device.environment['stale_managed_proxy_recovered'] = True
             self._save(device)  # Durable recovery data before the first mutation.
             self._shell(device, 'am', 'force-stop', package)
             device.docker_network, device.docker_gateway = self.create_network(run_id)
@@ -417,8 +443,29 @@ class RemoteDeviceBackend(HostEmulatorBackend):
         package = device.package_name
         if not package:
             raise RemoteDeviceError("device record has no target package")
+
+        def foreground_package():
+            output = self._shell(device, 'dumpsys', 'window')
+            for line in output.splitlines():
+                if 'mCurrentFocus=' not in line and 'mFocusedApp=' not in line:
+                    continue
+                match = re.search(r'\bu\d+\s+([A-Za-z][A-Za-z0-9_.]*)/', line)
+                if match:
+                    return match.group(1)
+            return None
+
+        foreground = foreground_package()
         self._shell(device, 'input', 'keyevent', 'KEYCODE_HOME')
         self._shell(device, 'am', 'force-stop', '--user', '0', package)
+        # The target may open another app (commonly a Chrome Custom Tab).  It
+        # is part of this run's foreground flow and must not survive cleanup.
+        if (
+            foreground
+            and foreground != package
+            and foreground != 'com.android.systemui'
+            and 'launcher' not in foreground.lower()
+        ):
+            self._shell(device, 'am', 'force-stop', '--user', '0', foreground)
         # A force-stopped package can still be relaunched later by an OEM push
         # framework. Disable it between runs (without clearing its data); the
         # next allocation enables it before use.
@@ -439,6 +486,9 @@ class RemoteDeviceBackend(HostEmulatorBackend):
             raise RemoteDeviceError(
                 f"target package still has running processes: {', '.join(remaining)}"
             )
+        current = foreground_package()
+        if current and current != 'com.android.systemui' and 'launcher' not in current.lower():
+            raise RemoteDeviceError(f"non-launcher app remains in foreground: {current}")
 
     def destroy(self, device):
         device = self._session(device)

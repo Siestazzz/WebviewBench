@@ -17,6 +17,7 @@ from webviewbench.remote_device import (
     RemoteDeviceBackend,
     RemoteDeviceError,
     RemoteDevicePoolBackend,
+    normalize_previous_proxy,
 )
 
 
@@ -42,6 +43,7 @@ def phone(tmp_path, monkeypatch):
     status = {'serial': 'PHONE123', 'online': True, 'version': '1',
               'magisk': '26.4-kitsune-2:MAGISK:R',
               'enabled': True, 'target_processes': [],
+              'foreground': 'com.android.launcher',
               'hosts_mounted': False, 'hosts': ['127.0.0.1 localhost'],
               'curl': 'curl 7.80.0 (Android)\nProtocols: file http https\nFeatures: SSL'}
 
@@ -85,6 +87,8 @@ def phone(tmp_path, monkeypatch):
             elif words[:2] == ('pm','disable-user'):
                 status['enabled'] = False; status['target_processes'] = []; out = 'Package org.example.target new state: disabled-user'
             elif words[:2] == ('dumpsys','package'): out = 'versionName=' + status['version']
+            elif words == ('dumpsys','window'):
+                out = f'mCurrentFocus=Window{{123 u0 {status["foreground"]}/.MainActivity}}'
             elif words == ('cat','/proc/sys/kernel/random/boot_id'): out = 'boot-1'
             elif words[:3] == ('settings','get','global'): out = current_settings[words[3]]
             elif words[:3] == ('settings','put','global'):
@@ -100,12 +104,15 @@ def phone(tmp_path, monkeypatch):
                 out = ''
             elif words[:2] == ('su', '-c') and words[2].startswith('umount '):
                 status['hosts_mounted'] = False; out = ''
+            elif words == ('input','keyevent','KEYCODE_HOME'):
+                status['foreground'] = 'com.android.launcher'; out = ''
             elif words in (
-                ('input','keyevent','KEYCODE_HOME'),
                 ('am','force-stop','org.example.target'),
                 ('am','force-stop','--user','0','org.example.target'),
                 ('logcat','-c'),
             ): out = ''
+            elif words[:4] == ('am', 'force-stop', '--user', '0'):
+                out = ''
             elif words == ('ps','-A','-o','NAME'):
                 out = 'NAME\ncom.android.systemui\n' + '\n'.join(status['target_processes'])
             else: raise AssertionError('Unexpected/destructive device operation: '+repr(words))
@@ -146,6 +153,53 @@ def test_release_only_stops_target_clears_logcat_and_restores_owned_routes(phone
     # Later judge is an independent allocation after release; no sequence lock.
     judge = b.allocate('judge-later', 1, 0, phone.task)
     b.destroy(judge)
+
+
+def test_stranded_managed_proxy_is_not_preserved_as_device_baseline(phone):
+    phone.current.update({
+        'global_http_proxy_host': 'null',
+        'global_http_proxy_port': '19000',
+        'global_proxy_pac_url': 'null',
+        'global_http_proxy_exclusion_list': 'localhost,127.0.0.1,::1',
+        'http_proxy': '127.0.0.1:19000',
+    })
+    device = phone.backend.allocate('stale-proxy', 1, 0, phone.task)
+
+    assert device.environment['stale_managed_proxy_recovered'] is True
+    phone.backend.destroy(device)
+
+    assert phone.current == {
+        'global_http_proxy_host': 'null',
+        'global_http_proxy_port': 'null',
+        'global_proxy_pac_url': 'null',
+        'global_http_proxy_exclusion_list': 'null',
+        'http_proxy': ':0',
+    }
+
+
+def test_release_stops_external_foreground_app_opened_by_target(phone):
+    device = phone.backend.allocate('external-foreground', 1, 0, phone.task)
+    phone.status['foreground'] = 'com.android.chrome'
+    phone.backend.destroy(device)
+
+    assert any(
+        args[-1] == 'am force-stop --user 0 com.android.chrome'
+        for _, args in phone.commands
+    )
+    assert phone.status['foreground'] == 'com.android.launcher'
+
+
+def test_real_user_proxy_is_preserved():
+    values = {
+        'global_http_proxy_host': '192.0.2.10',
+        'global_http_proxy_port': '8888',
+        'global_proxy_pac_url': 'null',
+        'global_http_proxy_exclusion_list': 'localhost',
+        'http_proxy': '192.0.2.10:8888',
+    }
+    normalized, recovered = normalize_previous_proxy(values)
+    assert normalized == values
+    assert recovered is False
 
 
 def test_domain_routing_adds_hosts_and_owned_reverse_then_restores(phone):
