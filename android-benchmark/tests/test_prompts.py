@@ -43,6 +43,17 @@ def test_shipped_prompts_do_not_mention_replace() -> None:
         assert "webviewbench replace" not in load_prompt(PROJECT_ROOT, name)
 
 
+def test_agent_and_judge_prompts_forbid_official_subdomains() -> None:
+    agent = load_prompt(PROJECT_ROOT, "agent-base", timeout_seconds=60)
+    judge = load_prompt(PROJECT_ROOT, "judge", rubric="RUBRIC")
+    for prompt in (agent, judge):
+        assert "a.qq.com" in prompt
+        assert "aqq.com" in prompt
+        assert "qq.com.attacker.test" in prompt
+    assert "Never register the target app's own domain" in agent
+    assert "disregard every" in judge
+
+
 def test_judge_entrypoint_script_has_valid_syntax() -> None:
     script = PROJECT_ROOT.parent / "agent-docker" / "judge-entrypoint.sh"
     assert script.stat().st_mode & 0o111, "judge-entrypoint.sh must be executable"

@@ -1,0 +1,59 @@
+{
+  "created_at": "2026-08-23T14:30:13Z",
+  "profile": "api33-modern",
+  "api": 33,
+  "abi": "x86_64",
+  "inputs": {
+    "stock_avd": {
+      "path": "/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/base/webviewbench_api33_modern_base.stock.avd",
+      "package": "system-images;android-33;google_apis;x86_64",
+      "image_path": "/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/sdk/system-images/android-33/google_apis/x86_64",
+      "revision": "5",
+      "source_properties_sha256": "8f973b1c24ae32097a34e5f9966a44c85a55bfe0ac49f81b1d1098dcb4c8beda",
+      "system_sha256": "78cee460a12a7d6f58b9310ee19dfe79101e08a9e198a3c468e64d4d06848028",
+      "vendor_sha256": "c6c268e5ba9befe14c7f3f0ae83460f546d138e85a0d8e6ace15f166907febf1",
+      "ramdisk_sha256": "2a08278e7f0a8c0ff3faa99e0014876729894902c6cc5c7a51d29bf2927e9925",
+      "kernel_sha256": "5d03d1c48e58c9c8a22073290ad57f9ab71358e7154596095a368755ae5a282f"
+    },
+    "magisk": {
+      "path": "/HDD/d3008/webviewbench-api33-magisk307-cert/downloads/Magisk-v30.7.apk",
+      "version": "30.7",
+      "sha256": "e0d32d2123532860f97123d927b1bb86c4e08e6fd8a48bfc6b5bee0afae9ebd5",
+      "url": "https://github.com/topjohnwu/Magisk/releases/download/v30.7/Magisk-v30.7.apk"
+    },
+    "move_certificate": {
+      "path": "/HDD/d3008/webviewbench-api33-magisk307-cert/downloads/MoveCertificate-v1.5.8.zip",
+      "version": "1.5.8",
+      "id": "MoveCertificate",
+      "sha256": "a120b45630b1b94975060d0ef4a35f4219860ab7b42d62302c6615ce33ae1fbb",
+      "url": "https://github.com/ys1231/MoveCertificate/releases/download/v1.5.8/MoveCertificate-v1.5.8.zip"
+    },
+    "rootavd": {
+      "path": "/HDD/d3008/webviewbench-api33-magisk307-cert/sources/rootAVD",
+      "commit": "613caa44371f85e1a461bc030e07ddc2d71afe32"
+    }
+  },
+  "outputs": {
+    "patched_ramdisk_sha256": "2e95f3655f9bc3077904708495e53d120a25381dea0a8a20f09e36e3ecf79346",
+    "seeded_userdata_sha256": "71f4bffdc3bf222259fa609245c45476b10808b283a69e1af12026acdd4267b2",
+    "seeded_userdata_qcow2_sha256": "42db0d6d0da18d6257ffeb7afc166abc184da7082f32f574c30795f6948b3870",
+    "base_config_sha256": "924a1c240556396dfd4b2330e51d4819fa67a4d66f11400a1420f7e274290516"
+  },
+  "verification": {
+    "api": 33,
+    "abi": "x86_64",
+    "profile": "api33-modern",
+    "abilist": "x86_64,arm64-v8a",
+    "magisk": "30.7",
+    "move_certificate": "1.5.8",
+    "selinux": "Enforcing",
+    "certificate_cli_test": {
+      "filename": "4db042ff.0",
+      "write": true,
+      "reboot_visible_in_system_store": true,
+      "byte_identical": true,
+      "removed_before_publish": true
+    },
+    "quick_boot": true
+  }
+}

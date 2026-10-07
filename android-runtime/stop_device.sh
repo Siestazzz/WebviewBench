@@ -1,0 +1,1 @@
+../android-benchmark/scripts/stop_device.sh

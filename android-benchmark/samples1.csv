@@ -1,0 +1,34 @@
+﻿全局序号,AVD,AVD内序号,App目录,包名,安装结果,说明/失败原因,运行结果,exp复现结果,,需要登录态,登录态说明
+3,wvb-avd-01,3,Base/BUGCROWD-bf6f1ebf-df4f-410c-aaf0-e25b373b2f75,com.pinterest.twa,成功,,成功,成功,1.0.2,否,Pinterest TWA 显式组件启动绕过 origin 校验，任意 URL+JS 执行；未涉及登录账户数据
+4,wvb-avd-01,4,Base/CVE-2021-25448,com.samsung.android.visualars,成功,,成功,成功,1.0.0.3,否,Samsung Visual ARS 导出 WebView 白名单为空串恒真，任意 URL+JS 执行
+8,wvb-avd-01,8,Base/CVE-2024-31974,com.solarized.firedown,成功,,失败,未复现,1.0.76,否,Firedown GeckoView 任意 URL；无敏感桥/凭据注入
+15,wvb-avd-02,5,Base/CVE-2023-43481,com.tcl.browser,成功,,窗口不兼容,未复现,6.65.022_dab24cc6_231221_gp,否,TCL 浏览器 JS 注入窃取攻击者页面自身的 cookie/localStorage，非登录态账户数据
+20,wvb-avd-02,10,Base/CVE-2024-46965,allvideo.downloader.browser,成功,,失败,未复现,v1.6 RC1,否,Fast Video 通知 action 注入 javascript: 窃取当前页面 DOM/cookie/localStorage，非登录态数据
+21,wvb-avd-03,1,Base/CVE-2024-46966,mn.ikhgur.khotoch,成功,,模拟器上无对应APP,未复现,1.0.42,否,Khotoch 桥仅 deleteHistory/processVideo，无令牌返回；任意 URL 加载
+22,wvb-avd-03,2,Base/CVE-2025-27388,com.heytap.health.international,成功,,ROOT环境闪退,未复现,4.22.11_56e8440_240612,否,HeyTap 操作 WebView Activity 未导出(exported=false)，外部不可达；JsExecutor 有域名校验
+24,wvb-avd-03,4,Base/CVE-2026-13462,com.payrange.payrange,成功,,成功,未复现,7.0.7,否,PayRange SSL 绕过 + postMessage 扫描/设备桥，未涉及账户数据
+27,wvb-avd-03,7,Real World/CNVD-2026-23052,com.hunantv.imgo.activity,成功,,ROOT环境闪退,未复现,9.3.0,是,芒果TV WebActivity 任意 URL + jsobj 桥 callNative('getUserInfo') 返回 SessionManager 登录用户信息（jsSwitch 关闭时不过滤）
+28,wvb-avd-11,2,Real World/CNVD-2026-27239,com.wuba.zhuanzhuan,成功,首次 API31 因无 ARM32 安装失败；rooted API30 原 APK 安装成功，pm path 1/1,成功,未复现,12.9.0,是,转转 loadDataWithBaseURL 伪造 zhuanzhuan.com Origin：同源窃 PPU/Safe-PPU/uid cookie + executeCmd 桥(getUserInfo/getCookie/onAjaxRequest) 账号接管
+29,wvb-avd-03,9,Real World/CNVD-2026-29539,com.ifeng.newvideo,成功,,闪退,未复现,7.34.5,是,凤凰视频 ifeng/ground 桥 getToken/getPhoneNum/getNickname/getGuid 返回登录认证信息+设备指纹
+30,wvb-avd-03,10,Real World/CNVD-2026-29540,com.ifeng.news2,成功,,闪退,未复现,8.03.0,是,凤凰新闻 grounds 桥 getUserInfo 返回 Token(GUID/PhoneNum/VipStatus) + keyValueStore 窃 user_sso_cookie SSO 凭据
+33,wvb-avd-04,3,Real World/DuckDuckGo-1,com.duckduckgo.mobile.android,成功,,失败,未复现,5.290.0,否,DuckDuckGo 桥写剪贴板/相册，无账户数据
+35,wvb-avd-13,3,Real World/Expedia-1,com.expediapartnercentral,成功,首次 API31 因 minSdk 32 安装失败；rooted API33 完整安装 base+arm64+xxhdpi+zh，pm path 4/4,成功,成功,2026.30.1,部分,Expedia PartnerCentral Step-Up MFA：success() 写 TokenRepository 令牌需已进入 MFA 状态；未登录态 native 拒绝
+36,wvb-avd-04,6,Real World/FreeReels_2.3.11,com.freereels.app,成功,,成功,成功,2.3.11,否,FreeReels getDeviceInfo/Intent 为主链；jsbGetNativeCookie 需登录但非主要危害
+37,wvb-avd-04,7,Real World/Likee-1,video.like,成功,,成功,成功,5.62.1,否,Likee 设备信息/写相册；getToken 外部 host 被 401 拦截
+40,wvb-avd-04,10,Real World/ReelShort-1,com.newleaf.app.android.victor,成功,,闪退,未复现,3.8.55,是,ReelShort w0.getCredentials 返回加密会话令牌 + getUserInfo uid
+41,wvb-avd-11,3,Real World/Shopee-1,com.shopee.ph,成功,首次 API31 完整 split 报 NO_MATCHING_ABIS 后仅装 base；rooted API30 完整安装 base+armeabi_v7a+mdpi，pm path 3/3,成功,成功,3.79.26,部分,Shopee userInfo 返回登录用户名/uid；桥未登录可达，真正账户数据需登录
+42,wvb-avd-05,2,Real World/Zillow-1,com.zillow.android.zillowmap,成功,,（存疑）引导页点完后会闪退，但是未登录态说是不影响,未复现,2026.57.0.128573,否,Zillow 未登录态不影响桥访问；桥含 loginUser/loginAndSetPassword 等登录操作方法(攻击者可控)
+43,wvb-avd-05,3,Real World/breaking-news-1,com.news.app.global,成功,,成功,成功,13.7.2254.81364,否,Breaking News getBasicInfo/getClientInfo 设备信息
+47,wvb-avd-05,7,Real World/dainikbhaskar-1,com.ak.ta.dainikbhaskar.activity,成功,,成功,成功,15.1.0,否,Dainik Bhaskar file:// 读 shared_prefs 私有偏好
+50,wvb-avd-05,10,Real World/iHerb-1,com.iherb,成功,,成功,成功,12.7.0723,否,iHerb 媒体权限授予/TLS 日期检查绕过，无账户数据
+53,wvb-avd-06,3,Real World/maoyan-1,com.sankuai.movie,成功,,登录要求人脸识别,未复现,9.81.1,是,猫眼 getUserToken 返回美团 Passport 令牌
+55,wvb-avd-06,5,Real World/quark-1,com.quark.browser,成功,,卡死无响应,未复现,10.12.5.1100,是,夸克 account.getUserInfo 返回 loginStatus/uId/nickname/掩码手机号/service_ticket/kps_wg；登录态应用内普通 host 被拒、*.uc.cn 成功
+56,wvb-avd-06,6,Real World/realtor-1,com.move.realtor,成功,,成功,成功,26.25.7,否,Realtor file:// 读 appsflyer-data.xml 私有偏好
+57,wvb-avd-06,7,Real World/shorttv-1,live.shorttv.apps,成功,,无法登录但是有默认UID,未复现,2.24.0,是,ShortTV TurboLink 自动附加 token/user_id 会话参数到任意 URL
+59,wvb-avd-13,5,Real World/substack-1,com.substack.app,成功,首次 API31 因 minSdk 32 安装失败；rooted API33 完整安装 base+arm64+xxhdpi+zh，pm path 4/4,成功,成功,2.109.1,否,Substack file:// 读 shared_prefs
+60,wvb-avd-06,10,Real World/tabelog-1,com.kakaku.tabelog,成功,,闪退,未复现,11.6.0,否,食べログ 任意 URL + intent:// 非导出组件拉起，未登录可达
+61,wvb-avd-07,1,Real World/ticketmaster-1,com.ticketmaster.mobile.android.na,成功,,闪退,未复现,273.4,否,Ticketmaster 短信票务转移桥，无账户凭据
+62,wvb-avd-13,6,Real World/tinder-1,com.tinder,成功,首次 API31 因 minSdk 32 安装失败；rooted API33 完整安装 base+arm64+xxhdpi+zh，pm path 4/4,成功,成功,17.27.0,否,Tinder file:// 读 WebViewChromiumPrefs.xml
+64,wvb-avd-07,4,Real World/txxw-1,com.tencent.news,成功,,失败,未复现,7.9.50,是,腾讯新闻 sendRequest 泄露登录 cookie/tokens，可账号接管
+65,wvb-avd-11,5,Real World/xigua-1,com.ss.android.article.video,成功,首次 API31 因无 ARM32 安装失败；rooted API30 安装成功，pm path 1/1；两次冷启动均 FATAL EXCEPTION/SIGABRT,失败,未复现,10.4.6,是,西瓜视频 getSdkInfo CookieManager 读 ixigua.com 会话 cookie
+67,wvb-avd-07,7,Real World/ysp-1,com.cctv.yangshipin.app.androidp,成功,,失败,未复现,3.3.9.26709,是,央视频 getCookie 返回 access_token/refresh_token/vusession/vuserid/guid

@@ -1,0 +1,39 @@
+{
+  "created_at": "2026-08-15T06:17:28Z",
+  "inputs": {
+    "stock_avd": {
+      "path": "/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/sdk/system-images/android-31/google_apis/x86_64",
+      "package": "system-images;android-31;google_apis;x86_64",
+      "system_sha256": "e4a4b34368059fa84ddc3cfda6763e5bed032c6399baa20ae5a68029be861cf3",
+      "vendor_sha256": "39f055f1e8cc6a09fdc116dde396a17e041f8bc7526a487fee4c06c755c9f205",
+      "ramdisk_sha256": "bc6aeafd4d38023b1fd184767eec4b1309a934704c4c2bace3300258b51b46c4",
+      "kernel_sha256": "68cb20553a2146494dfc7946f5de743efe860412e262d1f44c7001ac7978d74d",
+      "source_properties_sha256": "117fe498afed1716bc571f983ea063bb2356305e84b3996b9d281ddbb4fbbe68"
+    },
+    "wsa": {
+      "path": "/HDD/d3008/webviewbench-android12-houdini/downloads/MicrosoftCorporationII.WindowsSubsystemForAndroid_2207.40000.8.0_neutral_~_8wekyb3d8bbwe.Msixbundle",
+      "version": "2207.40000.8.0",
+      "sha256": "35f7bbe4b999edf7cd797afc4bb65f155b9e13225493bfb7e5d6c34accd02566"
+    },
+    "magisk": {
+      "path": "/HDD/d3008/webviewbench-android12-houdini/downloads/Magisk-v26.4.apk",
+      "version": "26.4",
+      "sha256": "543a96fe26c012d99baf3a3aa5a97b80508d67cc641af7c12ce9f7b226b2b889"
+    },
+    "image_tools": {
+      "path": "/HDD/d3008/webviewbench-android12-houdini/src/google-build-tools",
+      "commit": "39a8ce1951d13b0f31996ae153865729e831d0f9"
+    },
+    "rootavd": {
+      "path": "/HDD/d3008/webviewbench-android12-houdini/src/rootAVD",
+      "commit": "613caa44371f85e1a461bc030e07ddc2d71afe32"
+    }
+  },
+  "outputs": {
+    "houdini_module_sha256": "e28c35b962055c58766aa12dd64d2fc3e307b5f01800ca624397ac97ee1a423c",
+    "patched_ramdisk_sha256": "30d49c4bf5bb6e161f59c4f7f44c530a54bfdb369079417b4eea7c308de3651e",
+    "seeded_userdata_sha256": "4a1c557626c871034941ac414ccf2690cb4a360ad5ba1ae8daca07b9066121d9",
+    "seeded_userdata_qcow2_sha256": "38ae0deb3a35dc5ff59f293c0b8304f07b5f056cf3e9649e6344f5e76dcb909e",
+    "base_config_sha256": "9278425186befce8f0b4ebc02760583376f13af751435182232a27defc18e7b8"
+  }
+}

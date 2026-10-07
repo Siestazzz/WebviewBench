@@ -38,3 +38,10 @@
 .vscode/
 .idea/
 .DS_Store
+
+# Generated Android runtime images and emulator state
+/android-runtime/avds/
+/android-runtime/sdk/
+/android-runtime/final-state/
+/android-runtime/host-libs/
+/android-runtime/user-home/

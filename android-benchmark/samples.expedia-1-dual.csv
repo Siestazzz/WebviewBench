@@ -1,0 +1,2 @@
+sampleid,apk,metadata,preinstalled_avd,network_route
+Expedia-1,/HDD/d3008/WebViewBench/metadata/Expedia-1/apk/base_patched.apk,/HDD/d3008/WebViewBench/metadata/Expedia-1/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-avd-13-test.avd,upstream

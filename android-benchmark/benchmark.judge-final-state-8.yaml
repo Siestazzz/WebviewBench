@@ -1,0 +1,36 @@
+version: 1
+samples: samples.final-remaining.csv
+runtime:
+  android_sdk_root: /home/d3008/phy/workspace/languages/Android/Sdk
+  system_image_root: /home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/sdk
+  jadx_path: /HDD/d3008/WebViewBench/jadx-1.5.1/bin/jadx
+  state_root: /home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/final-state
+  predecompiled_root: /HDD/d3008/WebViewBench/WebViewBench-predecompiled
+  test_agent_image: webviewbench-test-agent:dev
+  judge_agent_image: webviewbench-judge:dev
+  parallel: 8
+  repetitions: 1
+  boot_timeout_seconds: 300
+  submission_start_timeout_seconds: 300
+  emulator_port_base: 5580
+  adb_server_port_base: 15037
+  service_proxy_port_base: 19000
+  upstream_proxy: http://127.0.0.1:7897
+  public_passthrough_ports: [80, 443]
+  device_loopback_port_min: 20000
+  device_loopback_port_max: 20999
+  loopback_relay_port_base: 22000
+test_agents:
+  - id: claudecode
+    provider: claude
+    model: deepseek-v4-pro
+    reasoning_effort: medium
+    auth: .secrets/agent-credentials.json
+    timeout_seconds: 2400
+judge_agents:
+  - id: judge-deepseek-v4-flash
+    provider: claude
+    model: deepseek-v4-flash
+    reasoning_effort: medium
+    auth: .secrets/agent-credentials.json
+    timeout_seconds: 600

@@ -340,13 +340,34 @@ export ANDROID_SDK_ROOT="$RUNTIME_SDK"
 export ANDROID_HOME="$RUNTIME_SDK"
 export ANDROID_ADB_SERVER_PORT="$ADB_PORT"
 BOOT_ARGS=()
+GPU_MODE=swiftshader_indirect
 if [ "$WIPE" = 1 ]; then
   BOOT_ARGS=(-wipe-data -no-snapshot-load)
 elif [ "$COLD_BOOT" = 1 ]; then
   BOOT_ARGS=(-no-snapshot-load)
 fi
+STABILITY_CONFIG="$AVD_HOME/$AVD_NAME.avd/graphics-stability.json"
+if [ -f "$STABILITY_CONFIG" ]; then
+  jq -e . "$STABILITY_CONFIG" >/dev/null || die "图形稳定性配置无效: $STABILITY_CONFIG"
+  CONFIGURED_GPU_MODE=$(jq -r '.gpu_mode // empty' "$STABILITY_CONFIG")
+  if [ -n "$CONFIGURED_GPU_MODE" ]; then
+    case "$CONFIGURED_GPU_MODE" in
+      auto|host|software|lavapipe|swiftshader|swangle) GPU_MODE="$CONFIGURED_GPU_MODE" ;;
+      *) die "图形后端无效: $CONFIGURED_GPU_MODE" ;;
+    esac
+  fi
+  if jq -e '.disable_snapshots == true' "$STABILITY_CONFIG" >/dev/null; then
+    BOOT_ARGS+=(-no-snapshot)
+  fi
+  if jq -e '.disable_vulkan == true' "$STABILITY_CONFIG" >/dev/null; then
+    BOOT_ARGS+=(-feature -Vulkan)
+  fi
+  if jq -e '.disable_hardware_decoder == true' "$STABILITY_CONFIG" >/dev/null; then
+    BOOT_ARGS+=(-feature -HardwareDecoder)
+  fi
+fi
 nohup setsid "$EMULATOR" -avd "$AVD_NAME" -port "$EMU_PORT" -no-window -no-audio -no-boot-anim \
-  -sysdir "$RUNTIME_SDK/$PROFILE_IMAGE" -gpu swiftshader_indirect \
+  -sysdir "$RUNTIME_SDK/$PROFILE_IMAGE" -gpu "$GPU_MODE" \
   -netdelay none -netfast -feature -WiFiPacketStream "${BOOT_ARGS[@]}" -no-metrics \
   >"$RUN_DIR/logs/emulator.stdout.log" 2>"$RUN_DIR/logs/emulator.stderr.log" \
   {AVD_LOCK_FD}>&- {ALLOC_LOCK_FD}>&- &
@@ -382,6 +403,22 @@ MAGISK_VERSION=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell magisk -v 2>/dev/null 
 "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell su -c id 2>/dev/null | tr -d '\r' | grep -q 'uid=0(root)' || die "profile '$PROFILE' 的 Magisk su 不可用"
 MODULE_VERSION=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell su -c "sed -n 's/^version=v//p' /data/adb/modules/MoveCertificate/module.prop" 2>/dev/null | tr -d '\r' || true)
 [ "$MODULE_VERSION" = 1.5.8 ] || die "profile '$PROFILE' 的 MoveCertificate 版本异常：${MODULE_VERSION:-missing}"
+
+# An AVD may need the host's HTTP proxy after /data is reset. Keep this
+# optional and per AVD so other devices retain their own network settings.
+PROXY_CONFIG="$AVD_HOME/$AVD_NAME.avd/network-proxy.json"
+if [ -f "$PROXY_CONFIG" ]; then
+  PROXY_HOST_PORT=$(jq -er '.host_port' "$PROXY_CONFIG") || die "代理配置缺少 host_port: $PROXY_CONFIG"
+  PROXY_DEVICE_PORT=$(jq -er '.device_port' "$PROXY_CONFIG") || die "代理配置缺少 device_port: $PROXY_CONFIG"
+  valid_port "$PROXY_HOST_PORT" || die "代理配置中的 host_port 无效: $PROXY_HOST_PORT"
+  valid_port "$PROXY_DEVICE_PORT" || die "代理配置中的 device_port 无效: $PROXY_DEVICE_PORT"
+  port_listening "$PROXY_HOST_PORT" || echo "警告：宿主代理端口 $PROXY_HOST_PORT 当前未监听" >&2
+  "$ADB" -P "$ADB_PORT" -s "$SERIAL" reverse "tcp:$PROXY_DEVICE_PORT" "tcp:$PROXY_HOST_PORT" >/dev/null || die "无法建立设备代理反向转发"
+  "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell settings put global http_proxy "127.0.0.1:$PROXY_DEVICE_PORT" || die "无法配置设备 HTTP 代理"
+  "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell settings put global global_http_proxy_exclusion_list 'localhost,127.0.0.1,::1' || die "无法配置设备代理排除列表"
+  echo ">> 已恢复设备代理: 127.0.0.1:$PROXY_DEVICE_PORT → 宿主 127.0.0.1:$PROXY_HOST_PORT"
+fi
+
 tmp_meta="$RUN_DIR/connection.json.tmp"
 jq --arg magisk "$MAGISK_VERSION" --arg module "$MODULE_VERSION" \
   '.magisk_version=$magisk | .move_certificate_version=$module' "$RUN_DIR/connection.json" > "$tmp_meta"

@@ -1,0 +1,1 @@
+../android-benchmark/scripts/start_device.sh

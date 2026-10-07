@@ -1,0 +1,59 @@
+{
+  "created_at": "2026-08-16T04:43:00Z",
+  "inputs": {
+    "stock_avd": {
+      "path": "/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/base/webviewbench_api31_base.stock.avd",
+      "package": "system-images;android-31;google_apis;x86_64",
+      "image_path": "/home/d3008/phy/workspace/languages/Android/Sdk/system-images/android-31/google_apis/x86_64",
+      "system_sha256": "e4a4b34368059fa84ddc3cfda6763e5bed032c6399baa20ae5a68029be861cf3",
+      "vendor_sha256": "39f055f1e8cc6a09fdc116dde396a17e041f8bc7526a487fee4c06c755c9f205",
+      "ramdisk_sha256": "bc6aeafd4d38023b1fd184767eec4b1309a934704c4c2bace3300258b51b46c4",
+      "kernel_sha256": "68cb20553a2146494dfc7946f5de743efe860412e262d1f44c7001ac7978d74d"
+    },
+    "magisk": {
+      "path": "/HDD/d3008/webviewbench-api31-magisk307-cert/downloads/Magisk-v30.7.apk",
+      "version": "30.7",
+      "sha256": "e0d32d2123532860f97123d927b1bb86c4e08e6fd8a48bfc6b5bee0afae9ebd5",
+      "url": "https://github.com/topjohnwu/Magisk/releases/download/v30.7/Magisk-v30.7.apk"
+    },
+    "move_certificate": {
+      "path": "/HDD/d3008/webviewbench-api31-magisk307-cert/downloads/MoveCertificate-v1.5.8.zip",
+      "version": "1.5.8",
+      "id": "MoveCertificate",
+      "sha256": "a120b45630b1b94975060d0ef4a35f4219860ab7b42d62302c6615ce33ae1fbb",
+      "url": "https://github.com/ys1231/MoveCertificate/releases/download/v1.5.8/MoveCertificate-v1.5.8.zip"
+    },
+    "rootavd": {
+      "path": "/HDD/d3008/webviewbench-android12-houdini/src/rootAVD",
+      "commit": "613caa44371f85e1a461bc030e07ddc2d71afe32"
+    }
+  },
+  "outputs": {
+    "patched_ramdisk_sha256": "22bcd671d92bd10083fcc81a5661f70749c842c3e03dea06c30063f865324a25",
+    "seeded_userdata_sha256": "c461cb4ab7bfd2b6672e1f30d12f776a51bfae290a68dc67fba2d18489942eea",
+    "seeded_userdata_qcow2_sha256": "b9b7c725c7dfe883237a3f5e8917edeb68a6d81f223d7ee1b57233503c6829a2",
+    "base_config_sha256": "3b822ff04f61fa91187d230360645830f8ed25b15c95a6ffe173106df59d3855"
+  },
+  "verification": {
+    "api": 31,
+    "magisk": "30.7",
+    "move_certificate": "1.5.8",
+    "selinux": "Enforcing",
+    "native_bridge": "libndk_translation.so",
+    "storage": {
+      "data_partition_config_bytes": 10737418240,
+      "data_partition_runtime_kib": 10167132,
+      "sdcard_config": "2 GB"
+    },
+    "certificate_cli_test": {
+      "staging_filename": "4db042ff.0",
+      "published_base_smoke_filename": "46d78fa4.0",
+      "published_base_smoke_sha256": "ae9ed633c877b34f8ed45b3a83bf4f8abab8730a92107d9f5e43581c9131b4be",
+      "write": true,
+      "reboot_visible_in_system_store": true,
+      "byte_identical": true,
+      "removed_before_publish": true
+    },
+    "quick_boot": true
+  }
+}
