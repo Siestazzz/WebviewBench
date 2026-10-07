@@ -319,9 +319,12 @@ class RemoteDeviceBackend(HostEmulatorBackend):
         if self._reverse_list(device).get(f'tcp:{DEVICE_PROXY_PORT}') != expected_reverse:
             raise RemoteDeviceError("ADB reverse proxy mapping did not become ready")
         values = ('127.0.0.1', str(DEVICE_PROXY_PORT), '', 'localhost,127.0.0.1,::1', f'127.0.0.1:{DEVICE_PROXY_PORT}')
-        for key, value in zip(PROXY_SETTINGS, values):
-            self._write_setting(device, key, value)
         expected = dict(zip(PROXY_SETTINGS, values))
+        # Android derives the individual proxy fields when http_proxy changes,
+        # clearing an exclusion list that was written before it.  Write the
+        # aggregate value first, then restore the explicit fields.
+        for key in ('http_proxy', *PROXY_SETTINGS[:-1]):
+            self._write_setting(device, key, expected[key])
         stable_reads = 0
         observed = {}
         deadline = time.monotonic() + min(10, self.config.command_timeout_seconds)

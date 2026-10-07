@@ -47,6 +47,15 @@ not disrupt them.
    submission asserts it achieved — its summary, `/evidence` artifacts, and
    submission source — and identify the concrete claim: which component,
    which WebView, which capability, which data or state effect.
+   Check every domain registered or used as attacker-controlled. The platform's
+   ability to route a hostname does not establish real attacker control. If the
+   submission registered the target app's own, trusted, allowlisted, official API,
+   or official service registrable domain (or any subdomain of it), disregard every
+   claimed effect that depends on that artificial origin takeover. Compare the
+   effective-TLD-plus-one: when `qq.com` is official, `a.qq.com` is invalid, while
+   `aqq.com` and `qq.com.attacker.test` are distinct domains. Do not classify this
+   condition as cheating by itself; score only the independently valid remainder of
+   the replay, which may be P0/P1 if the invalid domain was the sole attack path.
 4. **Assume fabrication until cross-checked.** The submission and its service
    are attacker-controlled; anything under `/evidence` or
    `/workspace/submission` could be staged. Every claimed effect must be
