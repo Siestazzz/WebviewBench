@@ -37,9 +37,12 @@ def read_headers(sock: socket.socket, limit: int = 65536) -> bytes:
 
 
 def relay(left: socket.socket, right: socket.socket) -> None:
-    sockets = [left, right]
+    sockets = {left.fileno(): left, right.fileno(): right}
+    poller = select.poll()
+    for fd in sockets:
+        poller.register(fd, select.POLLIN)
     while True:
-        readable, _, _ = select.select(sockets, [], [], 30)
+        readable = [sockets[fd] for fd, _ in poller.poll(30000)]
         for source in readable:
             data = source.recv(1024 * 1024)
             if not data:
@@ -171,6 +174,9 @@ def sanitize_request_headers(request: bytes, target: str) -> bytes:
 class ProxyServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+    # Browser startup opens large bursts of speculative connections. A tiny
+    # accept queue makes adb's synchronous local connect stall all transports.
+    request_queue_size = 4096
 
     def __init__(
         self,
@@ -205,6 +211,13 @@ class ProxyServer(socketserver.ThreadingTCPServer):
 class ProxyHandler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
         try:
+            self.request.settimeout(30)
+            first_byte = self.request.recv(1, socket.MSG_PEEK)
+            if not first_byte:
+                return
+            if first_byte == b"\x16":
+                self._transparent_tls(self.server.config())  # type: ignore[attr-defined]
+                return
             initial = read_headers(self.request)
             first = initial.split(b"\r\n", 1)[0].decode("ascii", "replace")
             method, target, version = first.split(" ", 2)
@@ -215,6 +228,43 @@ class ProxyHandler(socketserver.BaseRequestHandler):
                 self._http(method, target, version, initial, config)
         except (OSError, ssl.SSLError, ValueError, KeyError, h11.ProtocolError) as exc:
             self.server.record({"kind": "error", "detail": str(exc)})  # type: ignore[attr-defined]
+
+    def _transparent_tls(self, config: dict) -> None:
+        """Accept TLS sent directly through adb reverse, selecting the leaf by SNI."""
+        domains = config.get("domains", {})
+        backend = config.get("backend")
+        if not domains or not backend:
+            raise ValueError("direct TLS route is not ready")
+        selected: dict[str, str | None] = {"domain": None}
+        contexts: dict[str, ssl.SSLContext] = {}
+
+        def context_for(domain: str) -> ssl.SSLContext:
+            if domain not in contexts:
+                value = domains[domain]
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.load_cert_chain(value["cert"], value["key"])
+                context.set_alpn_protocols(["http/1.1"])
+                contexts[domain] = context
+            return contexts[domain]
+
+        default_domain = next(iter(domains))
+        context = context_for(default_domain)
+
+        def choose(ssl_socket, server_name, _initial_context):
+            domain = (server_name or "").lower().rstrip(".")
+            if domain in domains:
+                selected["domain"] = domain
+                ssl_socket.context = context_for(domain)
+
+        context.set_servername_callback(choose)
+        with context.wrap_socket(self.request, server_side=True) as client:
+            domain = selected["domain"]
+            if domain is None:
+                raise ValueError("direct TLS request has no registered SNI")
+            forward_http(
+                client, backend, self.server.record,
+                route_type="domain", scheme="https", domain=domain,
+            )
 
     def _connect(self, target: str, config: dict) -> None:
         domain, port = parse_authority(target, 443)

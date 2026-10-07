@@ -29,7 +29,10 @@ CURL_SHA256 = "4b9a4b09695fba118c2c4dc6b983d754b1bf65efc5ca4812df8f6440405645c5"
 DEVICE_PROXY_PORT = 19000
 
 
-class HostEmulatorBackend:
+from .domain_routing import DomainRoutingMixin
+
+
+class HostEmulatorBackend(DomainRoutingMixin):
     """Runs emulators on the host while keeping every run on a private ADB server."""
 
     def __init__(self, settings: Settings):
@@ -395,6 +398,7 @@ class HostEmulatorBackend:
     def verify_preinstalled_app(self, device: DeviceRecord, task: TaskManifest) -> dict[str, str]:
         metadata = task.load_metadata()
         package_name = str(metadata["package_name"])
+        device.package_name = package_name
         expected_version = str(metadata["version"])
         paths = self.adb(device, "shell", "pm", "path", package_name, check=True).stdout.splitlines()
         apk_paths = [

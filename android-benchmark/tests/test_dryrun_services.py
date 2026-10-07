@@ -60,6 +60,24 @@ def test_submission_without_port_clears_proxy_backend(tmp_path: Path) -> None:
     assert route["backend"] is None
 
 
+@pytest.mark.parametrize("backend", ["remote", "avd"])
+def test_domain_route_uses_only_explicit_port(tmp_path: Path, backend) -> None:
+    manager = make_manager(tmp_path)
+    manager.settings.service_proxy_port_base = 19000
+    calls = []
+    manager.certificates = SimpleNamespace(
+        registry=lambda run_id: {"domains": ["uc.cn.atk.test"]},
+        backend=SimpleNamespace(
+            configure_domain_routing=lambda *args: calls.append(args)
+        ),
+    )
+    device = SimpleNamespace(backend=backend, slot=2)
+    manager.route_direct_domains("run1", device, 20080)
+    assert calls == [
+        (device, ["uc.cn.atk.test"], {20080}, 19002)
+    ]
+
+
 def test_proxy_start_resets_route_and_passes_its_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

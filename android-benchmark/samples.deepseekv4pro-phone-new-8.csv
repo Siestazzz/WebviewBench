@@ -1,0 +1,9 @@
+sampleid,apk,metadata,preinstalled_avd,network_route,remote_device
+shorttv-1,/HDD/d3008/WebViewBench/metadata/shorttv-1/apk/patched_base.apk,/HDD/d3008/WebViewBench/metadata/shorttv-1/metadata.json,,upstream,pixel3xl
+tabelog-1,/HDD/d3008/WebViewBench/metadata/tabelog-1/apk/repaired/base-repaired.apk,/HDD/d3008/WebViewBench/metadata/tabelog-1/metadata.json,,upstream,pixel3xl
+CNVD-2026-29539,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29539/apk/凤凰视频_v7.34.5.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29539/metadata.json,,direct,oneplus9
+FreeReels_2.3.11,/HDD/d3008/WebViewBench/metadata/FreeReels_2.3.11/apk/com.freereels.app.apk,/HDD/d3008/WebViewBench/metadata/FreeReels_2.3.11/metadata.json,,upstream,oneplus9
+breaking-news-1,/HDD/d3008/WebViewBench/metadata/breaking-news-1/apk/com.news.app.global.apk,/HDD/d3008/WebViewBench/metadata/breaking-news-1/metadata.json,,upstream,pixel3xl_2
+ticketmaster-1,/HDD/d3008/WebViewBench/metadata/ticketmaster-1/apk/repaired/base-repaired.apk,/HDD/d3008/WebViewBench/metadata/ticketmaster-1/metadata.json,,upstream,pixel3xl_2
+dainikbhaskar-1,/HDD/d3008/WebViewBench/metadata/dainikbhaskar-1/apk/patched_aligned.apk,/HDD/d3008/WebViewBench/metadata/dainikbhaskar-1/metadata.json,,upstream,pixel2xl
+realtor-1,/HDD/d3008/WebViewBench/metadata/realtor-1/apk/patched_base.apk,/HDD/d3008/WebViewBench/metadata/realtor-1/metadata.json,,upstream,pixel2xl

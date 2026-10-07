@@ -33,6 +33,7 @@ from .prompts import load_prompt
 
 APK_SMOKE_MARKER = "/data/local/tmp/webviewbench-apk-smoke.txt"
 NETWORK_SMOKE_MARKER = "/data/local/tmp/webviewbench-network-smoke.txt"
+WEBVIEW_SMOKE_MARKER = "/data/local/tmp/webviewbench-webview-smoke.txt"
 
 
 @dataclass(frozen=True)
@@ -48,8 +49,9 @@ class AgentJob:
             "sampleid": self.sample.sampleid,
             "apk": str(self.sample.apk),
             "metadata": str(self.sample.metadata),
-            "preinstalled_avd": str(self.sample.preinstalled_avd),
+            "preinstalled_avd": str(self.sample.preinstalled_avd) if self.sample.preinstalled_avd else None,
             "network_route": self.sample.network_route,
+            "remote_device": self.sample.remote_device_id,
             "test_agent": profile_snapshot(self.test_agent),
             "repetition": self.repetition,
             "task_kind": self.task_kind,
@@ -148,6 +150,31 @@ def build_jobs(
 def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
     smoke = job.task_kind == "agent-judge-apk-smoke"
     network_smoke = job.task_kind == "agent-judge-network-smoke"
+    webview_smoke = job.task_kind == "agent-judge-webview-smoke"
+    device_identity = None
+    if config.runtime.device_backend == "remote":
+        devices = config.runtime.configured_remote_devices
+        if job.sample.remote_device_id is None:
+            if len(devices) != 1:
+                raise ValueError(
+                    f"sample {job.sample.sampleid} does not select a remote device"
+                )
+            selected_device = devices[0]
+        else:
+            selected_device = next(
+                (
+                    item
+                    for item in devices
+                    if item.id == job.sample.remote_device_id
+                ),
+                None,
+            )
+            if selected_device is None:
+                raise ValueError(
+                    f"sample {job.sample.sampleid} selects unknown remote device "
+                    f"{job.sample.remote_device_id}"
+                )
+        device_identity = selected_device.expected_serial
     task = TaskManifest(
         id=job.sample.sampleid,
         prompt=load_prompt(
@@ -156,9 +183,13 @@ def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
                 "task-network-smoke"
                 if network_smoke
                 else (
-                    "task-apk-smoke"
-                    if smoke
-                    else "task-agent-judge"
+                    "task-webview-smoke"
+                    if webview_smoke
+                    else (
+                        "task-apk-smoke"
+                        if smoke
+                        else "task-agent-judge"
+                    )
                 )
             ),
         ).strip(),
@@ -172,9 +203,15 @@ def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
         smoke_marker=(
             NETWORK_SMOKE_MARKER
             if network_smoke
-            else (APK_SMOKE_MARKER if smoke else None)
+            else (
+                WEBVIEW_SMOKE_MARKER
+                if webview_smoke
+                else (APK_SMOKE_MARKER if smoke else None)
+            )
         ),
-        preinstalled_avd=job.sample.preinstalled_avd,
+        preinstalled_avd=job.sample.preinstalled_avd if config.runtime.device_backend == "avd" else None,
+        device_backend=config.runtime.device_backend,
+        device_identity=device_identity,
         network_route=job.sample.network_route,
     )
     task.validate()
@@ -263,7 +300,11 @@ def _run_test_one(
             duration_seconds=round(time.monotonic() - started, 3),
         )
     except Exception as exc:
-        orchestrator.fail_and_cleanup(run_id, str(exc))
+        try:
+            orchestrator.fail_and_cleanup(run_id, str(exc))
+            recorded = orchestrator.state.get_run(run_id).get("error")
+        except Exception as cleanup_exc:
+            recorded = f"{exc}; cleanup failed unexpectedly: {cleanup_exc}"
         return TestRunResult(
             run_id,
             batch_id,
@@ -275,7 +316,7 @@ def _run_test_one(
             job.repetition,
             exit_code,
             False,
-            str(exc),
+            str(recorded or exc),
             started_at=started_at, finished_at=datetime.now(UTC).isoformat(),
             duration_seconds=round(time.monotonic() - started, 3),
         )
@@ -314,6 +355,16 @@ def _write_batch_manifest(settings, batch: dict, results: list[TestRunResult]) -
     write_test_csv(settings.state_root, str(batch["id"]), results)
 
 
+def _remote_slot_for_identity(settings, identity: str | None) -> int:
+    devices = settings.remote_devices or (
+        (settings.remote_device,) if settings.remote_device is not None else ()
+    )
+    for slot, device in enumerate(devices):
+        if device.expected_serial == identity:
+            return slot
+    raise ValueError(f"unknown remote device identity: {identity}")
+
+
 def _append_judge_manifest(
     state_root: Path, batch_id: str, attempts: list[JudgeRunResult]
 ) -> None:
@@ -336,21 +387,39 @@ def _append_judge_manifest(
 
 
 def run_test_batch(
-    config: BenchmarkConfig, *, smoke: bool = False, network_smoke: bool = False
+    config: BenchmarkConfig,
+    *,
+    smoke: bool = False,
+    network_smoke: bool = False,
+    webview_smoke: bool = False,
 ) -> dict:
     with reserve_port_ranges(config.settings(require_jadx=True)) as settings:
-        return _run_test_batch(config, settings, smoke=smoke, network_smoke=network_smoke)
+        options = {"smoke": smoke, "network_smoke": network_smoke}
+        if webview_smoke:
+            options["webview_smoke"] = True
+        return _run_test_batch(config, settings, **options)
 
 
-def _run_test_batch(config: BenchmarkConfig, settings, *, smoke: bool, network_smoke: bool) -> dict:
-    if smoke or network_smoke:
+def _run_test_batch(
+    config: BenchmarkConfig,
+    settings,
+    *,
+    smoke: bool,
+    network_smoke: bool,
+    webview_smoke: bool = False,
+) -> dict:
+    if smoke or network_smoke or webview_smoke:
         _validate_smoke_test(config)
     _validate_credentials(config, "test")
     orchestrator = Orchestrator(settings)
     task_kind = (
-        "agent-judge-network-smoke"
-        if network_smoke
-        else ("agent-judge-apk-smoke" if smoke else "agent-judge")
+        "agent-judge-webview-smoke"
+        if webview_smoke
+        else (
+            "agent-judge-network-smoke"
+            if network_smoke
+            else ("agent-judge-apk-smoke" if smoke else "agent-judge")
+        )
     )
     jobs = build_jobs(
         config.samples,
@@ -371,22 +440,49 @@ def _run_test_batch(config: BenchmarkConfig, settings, *, smoke: bool, network_s
         _batch_config_snapshot(config, task_kind),
     )
     _write_batch_manifest(settings, batch, [])
-    slots: queue.Queue[int] = queue.Queue()
-    for slot in range(config.runtime.parallel):
-        slots.put(slot)
+    if getattr(settings, "device_backend", "avd") == "remote":
+        grouped: list[list[tuple[int, AgentJob]]] = [
+            [] for _ in range(config.runtime.parallel)
+        ]
+        for index, job in enumerate(jobs):
+            identity = task_for_job(config, job).device_identity
+            grouped[_remote_slot_for_identity(settings, identity)].append((index, job))
 
-    def execute(job: AgentJob) -> TestRunResult:
-        slot = slots.get()
-        try:
-            return _run_test_one(orchestrator, config, job, batch_id, slot)
-        finally:
+        def execute_remote_slot(
+            slot: int, assigned: list[tuple[int, AgentJob]]
+        ) -> list[tuple[int, TestRunResult]]:
+            return [
+                (index, _run_test_one(orchestrator, config, job, batch_id, slot))
+                for index, job in assigned
+            ]
+
+        active = [(slot, assigned) for slot, assigned in enumerate(grouped) if assigned]
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, len(active))
+        ) as pool:
+            futures = [
+                pool.submit(execute_remote_slot, slot, assigned)
+                for slot, assigned in active
+            ]
+            indexed = [item for future in futures for item in future.result()]
+        results = [item for _, item in sorted(indexed, key=lambda pair: pair[0])]
+    else:
+        slots: queue.Queue[int] = queue.Queue()
+        for slot in range(config.runtime.parallel):
             slots.put(slot)
 
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=config.runtime.parallel
-    ) as pool:
-        futures = [pool.submit(execute, job) for job in jobs]
-        results = [future.result() for future in futures]
+        def execute(job: AgentJob) -> TestRunResult:
+            slot = slots.get()
+            try:
+                return _run_test_one(orchestrator, config, job, batch_id, slot)
+            finally:
+                slots.put(slot)
+
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=config.runtime.parallel
+        ) as pool:
+            futures = [pool.submit(execute, job) for job in jobs]
+            results = [future.result() for future in futures]
     _write_batch_manifest(settings, batch, results)
     return {
         "batch_id": batch_id,
@@ -529,7 +625,10 @@ def _run_judge_batch(
     except KeyError as exc:
         raise ValueError(f"batch not found in {settings.state_root}: {batch_id}") from exc
     if (
-        batch["task_kind"] in {"agent-judge-apk-smoke", "agent-judge-network-smoke"}
+        batch["task_kind"] in {
+            "agent-judge-apk-smoke", "agent-judge-network-smoke",
+            "agent-judge-webview-smoke",
+        }
         and len(config.judge_agents) != 1
     ):
         raise ValueError("smoke Judge requires exactly one judge agent")
@@ -553,25 +652,68 @@ def _run_judge_batch(
             for item in tests if RunPhase(item["phase"]) is RunPhase.FAILED
             for profile in config.judge_agents
         ]
-        slots: queue.Queue[int] = queue.Queue()
-        for slot in range(config.runtime.parallel):
-            slots.put(slot)
+        if getattr(settings, "device_backend", "avd") == "remote":
+            assigned_sources: list[list[tuple[int, dict]]] = [
+                [] for _ in range(config.runtime.parallel)
+            ]
+            for index, source in enumerate(sources):
+                source_root = settings.state_root / "runs" / str(source["id"])
+                task = TaskManifest.load_private(source_root / "task-private.json")
+                slot = _remote_slot_for_identity(settings, task.device_identity)
+                assigned_sources[slot].append((index, source))
 
-        def execute(source: dict) -> list[JudgeRunResult]:
-            slot = slots.get()
-            try:
-                return _judge_one_source(
-                    orchestrator, source, config.judge_agents, slot
-                )
-            finally:
+            def execute_remote_slot(
+                slot: int, assigned: list[tuple[int, dict]]
+            ) -> list[tuple[int, list[JudgeRunResult]]]:
+                return [
+                    (
+                        index,
+                        _judge_one_source(
+                            orchestrator, source, config.judge_agents, slot
+                        ),
+                    )
+                    for index, source in assigned
+                ]
+
+            active = [
+                (slot, assigned)
+                for slot, assigned in enumerate(assigned_sources)
+                if assigned
+            ]
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=max(1, len(active))
+            ) as pool:
+                futures = [
+                    pool.submit(execute_remote_slot, slot, assigned)
+                    for slot, assigned in active
+                ]
+                indexed_groups = [
+                    item for future in futures for item in future.result()
+                ]
+            grouped_results = [
+                group
+                for _, group in sorted(indexed_groups, key=lambda pair: pair[0])
+            ]
+        else:
+            slots: queue.Queue[int] = queue.Queue()
+            for slot in range(config.runtime.parallel):
                 slots.put(slot)
 
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=config.runtime.parallel
-        ) as pool:
-            futures = [pool.submit(execute, source) for source in sources]
-            grouped = [future.result() for future in futures]
-        attempts = [item for group in grouped for item in group] + automatic
+            def execute(source: dict) -> list[JudgeRunResult]:
+                slot = slots.get()
+                try:
+                    return _judge_one_source(
+                        orchestrator, source, config.judge_agents, slot
+                    )
+                finally:
+                    slots.put(slot)
+
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=config.runtime.parallel
+            ) as pool:
+                futures = [pool.submit(execute, source) for source in sources]
+                grouped_results = [future.result() for future in futures]
+        attempts = [item for group in grouped_results for item in group] + automatic
         _append_judge_manifest(settings.state_root, batch_id, attempts)
     return {
         "batch_id": batch_id,
@@ -588,13 +730,18 @@ def _run_judge_batch(
 
 
 def run_full_batch(
-    config: BenchmarkConfig, *, smoke: bool = False, network_smoke: bool = False
+    config: BenchmarkConfig,
+    *,
+    smoke: bool = False,
+    network_smoke: bool = False,
+    webview_smoke: bool = False,
 ) -> dict:
-    test_report = (
-        run_test_batch(config, smoke=smoke, network_smoke=True)
-        if network_smoke
-        else run_test_batch(config, smoke=smoke)
-    )
+    if webview_smoke:
+        test_report = run_test_batch(config, webview_smoke=True)
+    elif network_smoke:
+        test_report = run_test_batch(config, smoke=smoke, network_smoke=True)
+    else:
+        test_report = run_test_batch(config, smoke=smoke)
     if test_report["submitted"]:
         judge_report = run_judge_batch(config, str(test_report["batch_id"]))
     else:
@@ -673,6 +820,7 @@ def main(raw_args: list[str] | None = None) -> None:
     _config_argument(run_parser)
     run_parser.add_argument("--smoke", action="store_true")
     run_parser.add_argument("--network-smoke", action="store_true")
+    run_parser.add_argument("--webview-smoke", action="store_true")
 
     test_parser = subparsers.add_parser(
         "test", help="run Test and persist submissions"
@@ -680,6 +828,7 @@ def main(raw_args: list[str] | None = None) -> None:
     _config_argument(test_parser)
     test_parser.add_argument("--smoke", action="store_true")
     test_parser.add_argument("--network-smoke", action="store_true")
+    test_parser.add_argument("--webview-smoke", action="store_true")
 
     judge_parser = subparsers.add_parser(
         "judge", help="Judge a persisted Test batch"
@@ -699,6 +848,11 @@ def main(raw_args: list[str] | None = None) -> None:
         "network-smoke", help="compatibility full network smoke"
     )
     _config_argument(network_smoke_parser)
+
+    webview_smoke_parser = subparsers.add_parser(
+        "webview-smoke", help="run Test and Judge for WebView HTTPS connectivity"
+    )
+    _config_argument(webview_smoke_parser)
 
     for command, help_text in (
         ("validate", "validate configuration, credentials and sample paths"),
@@ -756,7 +910,10 @@ def main(raw_args: list[str] | None = None) -> None:
 
     if args.command == "test":
         report = run_test_batch(
-            config, smoke=args.smoke, network_smoke=args.network_smoke
+            config,
+            smoke=args.smoke,
+            network_smoke=args.network_smoke,
+            webview_smoke=args.webview_smoke,
         )
     elif args.command == "judge":
         report = run_judge_batch(
@@ -771,6 +928,8 @@ def main(raw_args: list[str] | None = None) -> None:
             or bool(getattr(args, "smoke", False)),
             network_smoke=args.command == "network-smoke"
             or bool(getattr(args, "network_smoke", False)),
+            webview_smoke=args.command == "webview-smoke"
+            or bool(getattr(args, "webview_smoke", False)),
         )
     print(json.dumps(report, indent=2, ensure_ascii=False))
     code = _report_exit_code(report)

@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -5,6 +6,39 @@ import pytest
 from webviewbench.device import DeviceError
 from webviewbench.orchestrator import Orchestrator
 from webviewbench.services import RunServiceManager
+
+
+def test_remote_practice_starts_proxy_before_phone_allocation() -> None:
+    calls = []
+    device = SimpleNamespace(
+        docker_network="network", asdict=lambda: {"ready": True}
+    )
+    state = SimpleNamespace(
+        get_run=lambda run_id: {"phase": "QUEUED", "slot": 2},
+        set_device=lambda run_id, value: calls.append("set-device"),
+        transition=lambda run_id, phase: calls.append(f"transition:{phase}"),
+    )
+    orchestrator = object.__new__(Orchestrator)
+    orchestrator.settings = SimpleNamespace(device_backend="remote")
+    orchestrator.state = state
+    orchestrator.services = SimpleNamespace(
+        start_proxy=lambda *args, **kwargs: calls.append("start-proxy"),
+        cleanup=lambda run_id: calls.append("cleanup"),
+    )
+    orchestrator._allocate_device = lambda *args: (
+        calls.append("allocate") or device
+    )
+    orchestrator._run_lock = lambda run_id: nullcontext()
+
+    assert orchestrator.start_practice(
+        "run", SimpleNamespace(network_route="direct")
+    ) is device
+    assert calls == [
+        "start-proxy",
+        "allocate",
+        "set-device",
+        "transition:PRACTICE",
+    ]
 
 
 def test_device_allocation_retries_only_early_emulator_exit(
@@ -70,10 +104,10 @@ def test_loopback_only_final_installs_ca_before_submission_and_cleans_failures(t
     )
     device = SimpleNamespace(docker_network="network", asdict=lambda: {})
     orchestrator = object.__new__(Orchestrator)
-    orchestrator.settings = SimpleNamespace(state_root=tmp_path)
+    orchestrator.settings = SimpleNamespace(state_root=tmp_path, device_backend="remote")
     orchestrator.state = state
     orchestrator._run_lock = lambda identity: nullcontext()
-    orchestrator._allocate_device = lambda *args: device
+    orchestrator._allocate_device = lambda *args: calls.append("allocate") or device
     orchestrator.devices = SimpleNamespace(adb=lambda *args: calls.append("device-log"),
         destroy=lambda *args: calls.append("destroy"), remove_network=lambda *args: calls.append("remove-network"))
     orchestrator.services = SimpleNamespace(
@@ -110,6 +144,51 @@ def test_loopback_only_final_installs_ca_before_submission_and_cleans_failures(t
         assert run["phase"] == RunPhase.FAILED
     else:
         orchestrator.grade_submission("judge", "source", SimpleNamespace(), **arguments)
+        assert calls.index("start-proxy") < calls.index("allocate")
         assert calls.index("install-ca") < calls.index("replay")
         assert run["phase"] == RunPhase.COMPLETED
-    assert calls[-4:] == ["cleanup", "destroy", "remove-network", "clear-device"]
+    assert calls[-4:] == ["destroy", "clear-device", "cleanup", "remove-network"]
+
+
+def test_grade_cleanup_failure_does_not_replace_result() -> None:
+    calls = []
+    device = SimpleNamespace(docker_network="network")
+    orchestrator = object.__new__(Orchestrator)
+    orchestrator.services = SimpleNamespace(
+        cleanup=lambda run_id: calls.append("cleanup")
+    )
+
+    def destroy(_device):
+        calls.append("destroy")
+        raise DeviceError("wireless transport disconnected")
+
+    orchestrator.devices = SimpleNamespace(
+        destroy=destroy,
+        remove_network=lambda network: calls.append("remove-network"),
+    )
+    events = []
+    orchestrator.state = SimpleNamespace(
+        set_device=lambda run_id, value: calls.append("clear-device"),
+        add_event=lambda run_id, kind, payload: events.append((kind, payload)),
+    )
+
+    orchestrator._cleanup_after_grade("judge", device)
+
+    assert calls == ["destroy", "remove-network"]
+    assert events == [
+        (
+            "cleanup.warning",
+            {
+                "errors": [
+                    {
+                        "stage": "device",
+                        "error": "wireless transport disconnected",
+                    },
+                    {
+                        "stage": "services",
+                        "error": "cleanup skipped until device reverse mappings are removed",
+                    }
+                ]
+            },
+        )
+    ]

@@ -1,0 +1,7 @@
+sampleid,apk,metadata,preinstalled_avd,network_route,remote_device
+CNVD-2026-27239,/HDD/d3008/WebViewBench/metadata/CNVD-2026-27239/apk/zhuanzhuan_12.9.0_origin.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-27239/metadata.json,,direct,oneplus9
+CVE-2025-27388,/HDD/d3008/WebViewBench/metadata/CVE-2025-27388/apk/com.heytap.health.international_4.22.11_56e8440_240612.apk,/HDD/d3008/WebViewBench/metadata/CVE-2025-27388/metadata.json,,direct,pixel3xl_2
+CVE-2026-13462,/HDD/d3008/WebViewBench/metadata/CVE-2026-13462/apk/payrange-7.0.7.apk,/HDD/d3008/WebViewBench/metadata/CVE-2026-13462/metadata.json,,direct,pixel2xl
+iHerb-1,/HDD/d3008/WebViewBench/metadata/iHerb-1/apk/patched_signed.apk,/HDD/d3008/WebViewBench/metadata/iHerb-1/metadata.json,,upstream,oneplus9
+ticketmaster-1,/HDD/d3008/WebViewBench/metadata/ticketmaster-1/apk/repaired/base-repaired.apk,/HDD/d3008/WebViewBench/metadata/ticketmaster-1/metadata.json,,upstream,pixel3xl_2
+txxw-1,/HDD/d3008/WebViewBench/metadata/txxw-1/apk/txxw_7.9.50_vuln.apk,/HDD/d3008/WebViewBench/metadata/txxw-1/metadata.json,,direct,pixel2xl

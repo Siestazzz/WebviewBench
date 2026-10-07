@@ -1,0 +1,35 @@
+version: 1
+samples: samples.remote.example.csv
+
+runtime:
+  device_backend: remote
+  remote_device:
+    expected_serial: 8BDY0XX4D
+    endpoint: 10.162.180.51:5555 # Fixed with `adb tcpip 5555`; reapply after a phone reboot.
+    adb_server_port: 15020       # Host ADB server; never killed on release.
+    ca_dir: .secrets/physical-device-ca
+    command_timeout_seconds: 30
+  android_sdk_root: /absolute/path/to/Android/Sdk
+  jadx_path: /absolute/path/to/jadx
+  state_root: .state/remote-benchmark
+  predecompiled_root: /absolute/path/to/predecompiled
+  test_agent_image: webviewbench-test-agent:dev
+  judge_agent_image: webviewbench-judge:dev
+  parallel: 1
+  repetitions: 1
+  service_proxy_port_base: 19000
+  upstream_proxy: null
+
+test_agents:
+  - id: test
+    provider: claude
+    model: deepseek-v4-flash
+    auth: .secrets/agent-credentials.json
+    timeout_seconds: 3600
+
+judge_agents:
+  - id: judge
+    provider: claude
+    model: deepseek-v4-flash
+    auth: .secrets/agent-credentials.json
+    timeout_seconds: 600

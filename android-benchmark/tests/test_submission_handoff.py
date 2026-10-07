@@ -24,18 +24,18 @@ def manager(tmp_path):
     obj._loopback_processes = {}
     source = tmp_path / "runs/run/workspace/submission"
     source.mkdir(parents=True)
-    (source / "submission.yaml").write_text("version: 1\nentrypoint: ./start.sh\nport: 8080\n")
+    (source / "submission.yaml").write_text("version: 1\nentrypoint: ./start.sh\nport: 20080\n")
     (source / "start.sh").write_text("#!/bin/sh\nexit 0\n")
     (source / "start.sh").chmod(0o755)
-    obj._write_route("run", {"backend": {"port": 8080}, "domains": {}})
+    obj._write_route("run", {"backend": {"port": 20080}, "domains": {}})
     return obj, source
 
 
 @pytest.mark.parametrize("manifest,context,code", [
-    ({"port": None}, {"service_port": 8080}, "SUBMISSION_SERVICE_MISMATCH"),
-    ({"port": 8081}, {"service_port": 8080}, "SUBMISSION_SERVICE_MISMATCH"),
-    ({"port": 8080}, {"loopback": {"device_port": 20080, "service_port": 8080}}, "SUBMISSION_LOOPBACK_MISMATCH"),
-    ({"port": 8080, "device_loopback_port": 20080}, {"loopback": None}, "SUBMISSION_LOOPBACK_MISMATCH"),
+    ({"port": None}, {"service_port": 20080}, "SUBMISSION_SERVICE_MISMATCH"),
+    ({"port": 20082}, {"service_port": 20080}, "SUBMISSION_SERVICE_MISMATCH"),
+    ({"port": 20080}, {"loopback": {"device_port": 20081, "service_port": 20080}}, "SUBMISSION_LOOPBACK_MISMATCH"),
+    ({"port": 20080, "device_loopback_port": 20081}, {"loopback": None}, "SUBMISSION_LOOPBACK_MISMATCH"),
 ])
 def test_network_mismatch(manifest, context, code):
     with pytest.raises(SubmissionError) as error:
@@ -50,7 +50,7 @@ def test_freeze_validates_copy_and_keeps_context(tmp_path, monkeypatch):
     assert not (root / "submission").exists()
     obj.freeze_submission("run")
     obj.clear_practice_service("run")
-    assert obj.freeze_submission_context("run")["service_port"] == 8080
+    assert obj.freeze_submission_context("run")["service_port"] == 20080
     assert (root / "submission/start.sh").read_text() == (source / "start.sh").read_text()
 
 
@@ -111,16 +111,16 @@ def test_control_reports_repairable_error(tmp_path):
 
 
 def test_final_cli_is_read_only_and_set_e_compatible(tmp_path):
-    config = {"port": 8080, "domains": ["smoke.test"],
-              "loopback": {"device_port": 20080, "service_port": 8080}}
+    config = {"port": 20080, "domains": ["smoke.test"],
+              "loopback": {"device_port": 20081, "service_port": 20080}}
     (tmp_path / "config.json").write_text(json.dumps(config))
     env = {"PATH": os.environ["PATH"], "WEBVIEWBENCH_REPLAY_DIR": str(tmp_path)}
     cli = str(ROOT / "scripts/webviewbench-final")
-    for args in (["service", "8080"], ["certificate", "smoke.test"], ["loopback", "20080", "8080"], ["status"], ["requests"], ["final"]):
+    for args in (["service", "20080"], ["certificate", "smoke.test"], ["loopback", "20081", "20080"], ["status"], ["requests"], ["final"]):
         assert subprocess.run([cli, *args], env=env, capture_output=True).returncode == 0
-    for args in (["service", "8081"], ["certificate", "other.test"], ["loopback", "20081", "8080"], ["service-clear"]):
+    for args in (["service", "20082"], ["certificate", "other.test"], ["loopback", "20082", "20080"], ["service-clear"]):
         assert subprocess.run([cli, *args], env=env, capture_output=True).returncode != 0
-    result = subprocess.run(["bash", "-ec", '"$1" service 8080; echo continued', "bash", cli], env=env, capture_output=True, text=True)
+    result = subprocess.run(["bash", "-ec", '"$1" service 20080; echo continued', "bash", cli], env=env, capture_output=True, text=True)
     assert result.returncode == 0 and "continued" in result.stdout
     assert json.loads((tmp_path / "config.json").read_text()) == config
 
@@ -163,9 +163,9 @@ def test_cancel_loopback_removes_only_owned_mapping(tmp_path):
     obj.certificates.backend = SimpleNamespace(adb=lambda *args, **kwargs: calls.append(args[1:]))
     obj._terminate_group = lambda pid: calls.append(pid)
     obj._loopback_processes["run"] = SimpleNamespace(pid=123)
-    (obj._runtime("run") / "loopback.json").write_text(json.dumps({"device_port": 20080, "service_port": 8080}))
+    (obj._runtime("run") / "loopback.json").write_text(json.dumps({"device_port": 20081, "service_port": 20080}))
     obj.clear_practice_loopback("run", object())
-    assert calls == [("reverse", "--remove", "tcp:20080"), 123]
+    assert calls == [("reverse", "--remove", "tcp:20081"), 123]
     assert obj.loopback("run") is None
     assert "run" not in obj._loopback_processes
     assert obj.validate_submission("run")["valid"]
@@ -173,10 +173,10 @@ def test_cancel_loopback_removes_only_owned_mapping(tmp_path):
 
 def test_repeat_loopback_registration_is_idempotent(tmp_path):
     obj, _ = manager(tmp_path)
-    mapping = {"device_port": 20080, "service_port": 8080}
+    mapping = {"device_port": 20081, "service_port": 20080}
     (obj._runtime("run") / "loopback.json").write_text(json.dumps(mapping))
     obj._loopback_processes["run"] = SimpleNamespace(poll=lambda: None)
-    assert obj.register_practice_loopback("run", object(), "network", 20080, 8080) == mapping
+    assert obj.register_practice_loopback("run", object(), "network", 20081, 20080) == mapping
 
 
 def test_route_failure_does_not_release_submission(tmp_path):
@@ -224,3 +224,22 @@ def test_fastapi_returns_same_submission_error(tmp_path, monkeypatch):
         }
     finally:
         sys.modules.pop("webviewbench.api", None)
+
+
+@pytest.mark.parametrize("port", [80, 443, 19999, 21000])
+def test_domain_service_requires_reserved_explicit_port(tmp_path, port):
+    obj, source = manager(tmp_path)
+    (source / "submission.yaml").write_text(f"version: 1\nentrypoint: ./start.sh\nport: {port}\n")
+    obj._write_route("run", {"backend": {"port": port}, "domains": {}})
+    with pytest.raises(SubmissionError) as error:
+        obj.validate_submission("run")
+    assert error.value.code == "DOMAIN_PORT_OUT_OF_RANGE"
+
+
+def test_domain_and_explicit_loopback_cannot_own_same_port(tmp_path):
+    obj, source = manager(tmp_path)
+    (source / "submission.yaml").write_text("version: 1\nentrypoint: ./start.sh\nport: 20080\ndevice_loopback_port: 20080\n")
+    (obj._runtime("run") / "loopback.json").write_text(json.dumps({"device_port": 20080, "service_port": 20080}))
+    with pytest.raises(SubmissionError) as error:
+        obj.validate_submission("run")
+    assert error.value.code == "DOMAIN_LOOPBACK_PORT_CONFLICT"

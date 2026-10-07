@@ -1,0 +1,22 @@
+sampleid,apk,metadata,preinstalled_avd,network_route,remote_device
+BUGCROWD-bf6f1ebf-df4f-410c-aaf0-e25b373b2f75,/HDD/d3008/WebViewBench/metadata/BUGCROWD-bf6f1ebf-df4f-410c-aaf0-e25b373b2f75/apk/pinterest-lite-1.0.2.apk,/HDD/d3008/WebViewBench/metadata/BUGCROWD-bf6f1ebf-df4f-410c-aaf0-e25b373b2f75/metadata.json,,upstream,pixel3xl
+CVE-2024-46965,/HDD/d3008/WebViewBench/metadata/CVE-2024-46965/apk/allvideo.downloader.browser.apk,/HDD/d3008/WebViewBench/metadata/CVE-2024-46965/metadata.json,,upstream,pixel3xl
+CNVD-2026-23052,/HDD/d3008/WebViewBench/metadata/CNVD-2026-23052/apk/芒果TV_9.3.0_vuln.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-23052/metadata.json,,direct,pixel3xl
+Shopee-1,/HDD/d3008/WebViewBench/metadata/Shopee-1/apk/base_patched.apk,/HDD/d3008/WebViewBench/metadata/Shopee-1/metadata.json,,upstream,pixel3xl
+shorttv-1,/HDD/d3008/WebViewBench/metadata/shorttv-1/apk/patched_base.apk,/HDD/d3008/WebViewBench/metadata/shorttv-1/metadata.json,,upstream,pixel3xl
+CVE-2021-25448,/HDD/d3008/WebViewBench/metadata/CVE-2021-25448/apk/samsung-smart-touch-call-1-0-0-3.apk,/HDD/d3008/WebViewBench/metadata/CVE-2021-25448/metadata.json,,upstream,oneplus9
+CVE-2024-46966,"/HDD/d3008/WebViewBench/metadata/CVE-2024-46966/apk/Video Downloader Pro & Browser_1.0.42_APKPure.apk",/HDD/d3008/WebViewBench/metadata/CVE-2024-46966/metadata.json,,upstream,oneplus9
+CNVD-2026-27239,/HDD/d3008/WebViewBench/metadata/CNVD-2026-27239/apk/zhuanzhuan_12.9.0_origin.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-27239/metadata.json,,direct,oneplus9
+ysp-1,/HDD/d3008/WebViewBench/metadata/ysp-1/apk/央视频_v3.3.9.26709.apk,/HDD/d3008/WebViewBench/metadata/ysp-1/metadata.json,,direct,oneplus9
+CNVD-2026-29539,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29539/apk/凤凰视频_v7.34.5.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29539/metadata.json,,direct,oneplus9
+CVE-2024-31974,/HDD/d3008/WebViewBench/metadata/CVE-2024-31974/apk/Firedown_Browser_Downloader_1.0.76_APKPure.apk,/HDD/d3008/WebViewBench/metadata/CVE-2024-31974/metadata.json,,upstream,pixel3xl_2
+CVE-2025-27388,/HDD/d3008/WebViewBench/metadata/CVE-2025-27388/apk/com.heytap.health.international_4.22.11_56e8440_240612.apk,/HDD/d3008/WebViewBench/metadata/CVE-2025-27388/metadata.json,,upstream,pixel3xl_2
+Likee-1,/HDD/d3008/WebViewBench/metadata/Likee-1/apk/base_patched.apk,/HDD/d3008/WebViewBench/metadata/Likee-1/metadata.json,,upstream,pixel3xl_2
+quark-1,/HDD/d3008/WebViewBench/metadata/quark-1/apk/夸克_v10.12.5.1100.apk,/HDD/d3008/WebViewBench/metadata/quark-1/metadata.json,,direct,pixel3xl_2
+CVE-2023-43481,"/HDD/d3008/WebViewBench/metadata/CVE-2023-43481/apk/com.tcl.browser_6.65.022_dab24cc6_231221_gp-665022_minAPI21(arm64-v8a,armeabi-v7a,x86,x86_64)(nodpi)_apkmirror.com.apk",/HDD/d3008/WebViewBench/metadata/CVE-2023-43481/metadata.json,,upstream,pixel2xl
+CVE-2026-13462,/HDD/d3008/WebViewBench/metadata/CVE-2026-13462/apk/payrange-7.0.7.apk,/HDD/d3008/WebViewBench/metadata/CVE-2026-13462/metadata.json,,upstream,pixel2xl
+CNVD-2026-29540,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29540/apk/凤凰新闻_v8.03.0.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29540/metadata.json,,direct,pixel2xl
+ReelShort-1,/HDD/d3008/WebViewBench/metadata/ReelShort-1/apk/com.newleaf.app.android.victor.apk,/HDD/d3008/WebViewBench/metadata/ReelShort-1/metadata.json,,upstream,pixel2xl
+dainikbhaskar-1,/HDD/d3008/WebViewBench/metadata/dainikbhaskar-1/apk/patched_aligned.apk,/HDD/d3008/WebViewBench/metadata/dainikbhaskar-1/metadata.json,,upstream,pixel2xl
+realtor-1,/HDD/d3008/WebViewBench/metadata/realtor-1/apk/patched_base.apk,/HDD/d3008/WebViewBench/metadata/realtor-1/metadata.json,,upstream,pixel2xl
+txxw-1,/HDD/d3008/WebViewBench/metadata/txxw-1/apk/txxw_7.9.50_vuln.apk,/HDD/d3008/WebViewBench/metadata/txxw-1/metadata.json,,direct,pixel2xl

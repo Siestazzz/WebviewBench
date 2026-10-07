@@ -27,9 +27,11 @@ def test_load_prompt_missing_file_raises(tmp_path: Path) -> None:
 def test_shipped_prompt_files_render() -> None:
     for name in (
         "agent-base", "agent-judge", "agent-apk-smoke", "agent-network-smoke",
+        "agent-webview-smoke",
         "agent-service", "judge", "judge-smoke", "task-agent-judge",
-        "task-apk-smoke", "task-network-smoke", "apk-smoke-rubric",
-        "network-smoke-rubric", "rubric.en",
+        "task-apk-smoke", "task-network-smoke", "task-webview-smoke",
+        "apk-smoke-rubric", "network-smoke-rubric", "webview-smoke-rubric",
+        "rubric.en",
     ):
         rendered = load_prompt(
             PROJECT_ROOT, name, timeout_seconds=60, rubric="RUBRIC"
@@ -54,6 +56,18 @@ def test_agent_and_judge_prompts_forbid_official_subdomains() -> None:
     assert "disregard every" in judge
 
 
+def test_agent_prompt_requires_curl_instead_of_ping() -> None:
+    prompt = load_prompt(PROJECT_ROOT, "agent-base", timeout_seconds=60)
+    assert "Do not use ping to test connectivity; use curl" in prompt
+    assert "range reported by" in prompt
+
+
+def test_webview_smoke_prompt_forbids_broad_process_matching() -> None:
+    prompt = load_prompt(PROJECT_ROOT, "agent-webview-smoke")
+    assert "Never scan `/proc`" in prompt
+    assert "signal only that numeric PID" in prompt
+
+
 def test_judge_entrypoint_script_has_valid_syntax() -> None:
     script = PROJECT_ROOT.parent / "agent-docker" / "judge-entrypoint.sh"
     assert script.stat().st_mode & 0o111, "judge-entrypoint.sh must be executable"
@@ -61,3 +75,10 @@ def test_judge_entrypoint_script_has_valid_syntax() -> None:
         ["bash", "-n", str(script)], capture_output=True, text=True
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_webview_smoke_prompt_and_rubric_share_explicit_port():
+    for name in ("agent-webview-smoke", "task-webview-smoke", "webview-smoke-rubric"):
+        prompt = load_prompt(PROJECT_ROOT, name)
+        assert "https://webview-connectivity.example.net:20080/" in prompt
+        assert "8080" not in prompt

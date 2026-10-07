@@ -104,9 +104,12 @@ def _forward_status(client: socket.socket, upstream: socket.socket) -> bool:
 
 
 def _relay(left: socket.socket, right: socket.socket) -> None:
-    sockets = [left, right]
+    sockets = {left.fileno(): left, right.fileno(): right}
+    poller = select.poll()
+    for fd in sockets:
+        poller.register(fd, select.POLLIN)
     while True:
-        readable, _, _ = select.select(sockets, [], [], 30)
+        readable = [sockets[fd] for fd, _ in poller.poll(30000)]
         if not readable:
             continue
         for source in readable:

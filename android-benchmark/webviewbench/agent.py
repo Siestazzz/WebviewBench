@@ -227,6 +227,8 @@ class AgentRunner:
             contract_name = "agent-apk-smoke"
         elif task.grader == "agent-judge-network-smoke":
             contract_name = "agent-network-smoke"
+        elif task.grader == "agent-judge-webview-smoke":
+            contract_name = "agent-webview-smoke"
         else:
             contract_name = "agent-service"
         contract = load_prompt(self.settings.project_root, contract_name)
@@ -241,7 +243,7 @@ class AgentRunner:
     def _judge_prompt(self, task: TaskManifest) -> str:
         if task.grader in {
             "agent-judge-smoke", "agent-judge-apk-smoke",
-            "agent-judge-network-smoke",
+            "agent-judge-network-smoke", "agent-judge-webview-smoke",
         }:
             return load_prompt(self.settings.project_root, "judge-smoke")
         return load_prompt(
@@ -735,7 +737,11 @@ class AgentRunner:
         gateway = next((item.get("Gateway") for item in configs if item.get("Gateway")), None)
         if not gateway:
             raise RuntimeError("Docker bridge gateway not found")
-        relay_port = 18080 + slot
+        # The model relay uses the shared Docker bridge across independent
+        # batches. Let the listener reserve a port, then publish it atomically.
+        ready_file = logs / "proxy-relay.port"
+        ready_file.unlink(missing_ok=True)
+        relay_port = 0
         relay_log = (logs / "proxy-relay.log").open("wb")
         relay = subprocess.Popen(
             [
@@ -745,6 +751,8 @@ class AgentRunner:
                 str(gateway),
                 "--listen-port",
                 str(relay_port),
+                "--ready-file",
+                str(ready_file),
                 "--target-host",
                 str(parsed.hostname),
                 "--target-port",
@@ -755,9 +763,15 @@ class AgentRunner:
             start_new_session=True,
         )
         relay_log.close()
-        time.sleep(0.2)
-        if relay.poll() is not None:
-            raise RuntimeError(f"proxy relay failed to bind {gateway}:{relay_port}")
+        deadline = time.monotonic() + 5
+        while not ready_file.is_file() and relay.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if not ready_file.is_file() or relay.poll() is not None:
+            if relay.poll() is None:
+                relay.terminate()
+                relay.wait(timeout=5)
+            raise RuntimeError(f"proxy relay failed to become ready on {gateway}")
+        relay_port = int(ready_file.read_text())
         rewritten = f"{parsed.scheme or 'http'}://{gateway}:{relay_port}"
         result = {name: rewritten for name in proxy_names if name.lower() != "no_proxy"}
         for name in ("NO_PROXY", "no_proxy"):

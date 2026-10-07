@@ -1,6 +1,8 @@
 import json
 import socket
 import socketserver
+import ssl
+import subprocess
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -116,6 +118,56 @@ def test_unregistered_plain_http_is_passed_through(tmp_path: Path) -> None:
                 response.extend(chunk)
     assert bytes(response).startswith(b"HTTP/1.1 200")
     assert HttpHandler.request_line == b"GET /health?q=1 HTTP/1.1"
+
+
+def test_registered_domain_accepts_direct_origin_http(tmp_path: Path) -> None:
+    backend = socketserver.ThreadingTCPServer(("127.0.0.1", 0), HttpHandler)
+    route = {
+        "domains": {"uc.cn.atk.test": {}},
+        "backend": {"host": "127.0.0.1", "port": backend.server_address[1],
+                    "mode": "final-judge", "container": "judge"},
+    }
+    with running(backend), running(proxy(tmp_path, route)) as proxy_address:
+        with socket.create_connection(proxy_address) as client:
+            client.sendall(
+                b"GET /exploit.html HTTP/1.1\r\n"
+                b"Host: uc.cn.atk.test\r\nConnection: close\r\n\r\n"
+            )
+            assert read_headers(client).startswith(b"HTTP/1.1 200")
+    audit = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    assert audit[0]["domain"] == "uc.cn.atk.test"
+    assert audit[0]["route_type"] == "domain"
+
+
+def test_registered_domain_accepts_direct_tls_with_sni(tmp_path: Path) -> None:
+    cert, key = tmp_path / "leaf.pem", tmp_path / "leaf.key"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+         "-keyout", str(key), "-out", str(cert), "-days", "1",
+         "-subj", "/CN=uc.cn.atk.test"],
+        check=True, capture_output=True,
+    )
+    backend = socketserver.ThreadingTCPServer(("127.0.0.1", 0), HttpHandler)
+    route = {
+        "domains": {"uc.cn.atk.test": {"cert": str(cert), "key": str(key)}},
+        "backend": {"host": "127.0.0.1", "port": backend.server_address[1],
+                    "mode": "final-judge", "container": "judge"},
+    }
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    context.set_alpn_protocols(["http/1.1"])
+    with running(backend), running(proxy(tmp_path, route)) as proxy_address:
+        with socket.create_connection(proxy_address) as raw:
+            with context.wrap_socket(raw, server_hostname="uc.cn.atk.test") as client:
+                client.sendall(
+                    b"GET /secure HTTP/1.1\r\n"
+                    b"Host: uc.cn.atk.test\r\nConnection: close\r\n\r\n"
+                )
+                assert read_headers(client).startswith(b"HTTP/1.1 200")
+    audit = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    assert audit[0]["scheme"] == "https"
+    assert audit[0]["domain"] == "uc.cn.atk.test"
 
 
 def test_unregistered_connect_uses_configured_upstream_proxy(tmp_path: Path) -> None:

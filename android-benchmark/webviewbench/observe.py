@@ -48,7 +48,11 @@ def _connection_metadata(manual_root: Path, device) -> Iterator[tuple[Path, int]
     manual_root.mkdir(parents=True, exist_ok=True)
     runs_root = manual_root / "runs"
     runs_root.mkdir(exist_ok=True)
-    run_dir = runs_root / device.avd_name
+    # Physical devices do not have an AVD name.  Use their stable hardware
+    # identity so observe-submit can publish metadata without resolving to the
+    # shared ``runs/`` directory itself.
+    device_name = device.avd_name or f"remote-{device.physical_serial}"
+    run_dir = runs_root / device_name
     if run_dir.exists():
         raise FileExistsError(f"manual-device metadata already exists: {run_dir}")
     lock_fd = os.open(manual_root, os.O_RDONLY | os.O_CLOEXEC)
@@ -71,7 +75,7 @@ def _connection_metadata(manual_root: Path, device) -> Iterator[tuple[Path, int]
             raise RuntimeError("no free scrcpy port in 27183..27382")
         run_dir.mkdir()
         metadata = {
-            "avd": device.avd_name,
+            "avd": device_name,
             "serial": device.serial,
             "pid": device.emulator_pid,
             "adb_port": device.adb_server_port,
@@ -94,7 +98,9 @@ def _connection_metadata(manual_root: Path, device) -> Iterator[tuple[Path, int]
 
 
 def observe(config: BenchmarkConfig, source_run_id: str) -> None:
-    requested = replace(config.settings(require_jadx=False), max_concurrency=1)
+    requested = config.settings(require_jadx=False)
+    if requested.device_backend != "remote":
+        requested = replace(requested, max_concurrency=1)
     with reserve_port_ranges(requested) as settings:
         orchestrator = Orchestrator(settings)
         manual_root = _manual_state_root(config)
@@ -109,8 +115,11 @@ def observe(config: BenchmarkConfig, source_run_id: str) -> None:
         manifest = orchestrator.services._validate_submission(source_root / "submission")
         orchestrator.services.validate_network_context(manifest, context)
 
+        from .run import _remote_slot_for_identity
+        slot = (_remote_slot_for_identity(settings, task.device_identity)
+                if settings.device_backend == "remote" else 0)
         run_id, _ = orchestrator.create_run(
-            task, 0, {"source_run_id": source_run_id, "purpose": "observe-submit"},
+            task, slot, {"source_run_id": source_run_id, "purpose": "observe-submit"},
             run_kind="observe", source_run_id=source_run_id, profile_id="manual",
         )
         run_root = settings.state_root / "runs" / run_id
@@ -118,11 +127,18 @@ def observe(config: BenchmarkConfig, source_run_id: str) -> None:
         try:
             shutil.copytree(source_root / "submission", run_root / "submission")
             shutil.copy2(source_root / "submission-context.json", run_root / "submission-context.json")
-            device = orchestrator._allocate_device(run_id, 0, task)
+            proxy_started = False
+            if settings.device_backend == "remote":
+                orchestrator.services.start_proxy(
+                    run_id, slot, use_upstream=task.network_route == "upstream"
+                )
+                proxy_started = True
+            device = orchestrator._allocate_device(run_id, slot, task)
             orchestrator.state.set_device(run_id, device.asdict())
-            orchestrator.services.start_proxy(
-                run_id, 0, use_upstream=task.network_route == "upstream"
-            )
+            if not proxy_started:
+                orchestrator.services.start_proxy(
+                    run_id, slot, use_upstream=task.network_route == "upstream"
+                )
             for domain in context.get("domains", []):
                 orchestrator.services.register_domain(run_id, device, str(domain))
             if manifest.get("device_loopback_port") is not None:
@@ -131,7 +147,7 @@ def observe(config: BenchmarkConfig, source_run_id: str) -> None:
             with _connection_metadata(manual_root, device) as (metadata, scrcpy_port):
                 print(f"Observation run: {run_id}", flush=True)
                 print(f"Connection metadata: {metadata}", flush=True)
-                print(f"PC: .\\start-remote-scrcpy.ps1 {device.avd_name}", flush=True)
+                print(f"PC: .\\start-remote-scrcpy.ps1 {metadata.parent.name}", flush=True)
                 print(
                     f"ADB: {device.serial} via server port {device.adb_server_port}; "
                     f"scrcpy port {scrcpy_port}", flush=True,
@@ -164,11 +180,7 @@ def observe(config: BenchmarkConfig, source_run_id: str) -> None:
                 orchestrator.state.transition(run_id, RunPhase.FAILED, error=str(exc))
             raise
         finally:
-            orchestrator.services.cleanup(run_id)
-            if device is not None:
-                orchestrator.devices.destroy(device)
-                orchestrator.devices.remove_network(device.docker_network)
-                orchestrator.state.set_device(run_id, None)
+            orchestrator._cleanup_after_grade(run_id, device)
 
 
 def main() -> None:

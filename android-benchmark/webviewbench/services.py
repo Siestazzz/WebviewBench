@@ -78,18 +78,31 @@ class RunServiceManager:
             raise SubmissionError("TLS service proxy failed to start")
         self._proxy_processes[run_id] = process
 
+    def _validate_domain_port(self, domains, port):
+        if not domains or port is None:
+            return
+        low = getattr(self.settings, 'device_loopback_port_min', 20000)
+        high = getattr(self.settings, 'device_loopback_port_max', 20999)
+        if not low <= int(port) <= high:
+            raise SubmissionError(f"registered domains require an explicit URL/service port in {low}-{high}",
+                                  "DOMAIN_PORT_OUT_OF_RANGE")
+
     def register_domain(self, run_id: str, device: DeviceRecord, domain: str) -> dict:
+        current = self._read_route(run_id)
+        self._validate_domain_port([domain], (current.get('backend') or {}).get('port'))
         result = self.certificates.register_and_install(run_id, device, domain)
         normalized = str(result["domain"])
         cert, key = self.certificates.tls_files(run_id, normalized)
         route = self._read_route(run_id)
         route.setdefault("domains", {})[normalized] = {"cert": str(cert), "key": str(key)}
         self._write_route(run_id, route)
+        self.route_direct_domains(run_id, device, (route.get("backend") or {}).get("port"))
         return result
 
     def register_practice_backend(
         self, run_id: str, network_name: str, port: int
     ) -> dict:
+        self._validate_domain_port(self.certificates.registry(run_id).get("domains", []), port)
         if not 1 <= port <= 65535:
             raise ValueError("service port must be between 1 and 65535")
         containers = self.docker.containers.list(
@@ -160,7 +173,9 @@ class RunServiceManager:
     ) -> dict:
         if not self.settings.device_loopback_port_min <= device_port <= self.settings.device_loopback_port_max:
             raise ValueError(
-                "device loopback port must be inside the configured reserved range"
+                "device loopback port must be inside the configured reserved range "
+                f"{self.settings.device_loopback_port_min}-"
+                f"{self.settings.device_loopback_port_max}"
             )
         if not 1 <= service_port <= 65535:
             raise ValueError("loopback service port must be between 1 and 65535")
@@ -266,6 +281,10 @@ class RunServiceManager:
         manifest = self._validate_submission(source)
         context = self.submission_context(run_id)
         self.validate_network_context(manifest, context)
+        self._validate_domain_port(context.get('domains'), manifest.get('port'))
+        if context.get('domains') and manifest.get('device_loopback_port') == manifest.get('port') and manifest.get('port') is not None:
+            raise SubmissionError('domain and explicit loopback routes must use different device ports',
+                                  'DOMAIN_LOOPBACK_PORT_CONFLICT')
         return {"valid": True, "manifest": manifest, "context": context}
 
     def freeze_submission(self, run_id: str) -> dict:
@@ -301,7 +320,9 @@ class RunServiceManager:
             shutil.rmtree(stage, ignore_errors=True)
         return {"snapshot": snapshot, "manifest": manifest}
 
-    def clear_practice_service(self, run_id: str) -> dict:
+    def clear_practice_service(self, run_id: str, device: DeviceRecord | None = None) -> dict:
+        if device is not None:
+            self.certificates.backend.clear_domain_routing(device)
         route = self._read_route(run_id)
         route["backend"] = None
         self._write_route(run_id, route)
@@ -353,6 +374,20 @@ class RunServiceManager:
         }
         self._write_route(run_id, route)
         return route["backend"]
+
+    def route_direct_domains(
+        self, run_id: str, device: DeviceRecord, service_port: int | None
+    ) -> None:
+        """Route registered domains identically on AVDs and phones using an explicit high port."""
+        if service_port is None:
+            return
+        domains = self.certificates.registry(run_id).get("domains", [])
+        if not domains:
+            return
+        proxy_port = self.settings.service_proxy_port_base + device.slot
+        self.certificates.backend.configure_domain_routing(
+            device, domains, {int(service_port)}, proxy_port
+        )
 
     def requests(self, run_id: str, limit: int = 200) -> list[dict]:
         path = self._runtime(run_id) / "requests.jsonl"
@@ -469,7 +504,9 @@ class RunServiceManager:
                 <= getattr(settings, "device_loopback_port_max", 20999)
             ):
                 raise SubmissionError(
-                    "device_loopback_port is outside the configured reserved range"
+                    "device_loopback_port is outside the configured reserved range "
+                    f"{getattr(settings, 'device_loopback_port_min', 20000)}-"
+                    f"{getattr(settings, 'device_loopback_port_max', 20999)}"
                 )
         result = {"entrypoint": entrypoint, "port": port}
         if device_loopback_port is not None:

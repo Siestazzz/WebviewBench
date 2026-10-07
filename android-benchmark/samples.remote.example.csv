@@ -1,0 +1,2 @@
+sampleid,apk,metadata,preinstalled_avd,network_route
+sample,/absolute/path/to/target.apk,/absolute/path/to/metadata.json,,direct

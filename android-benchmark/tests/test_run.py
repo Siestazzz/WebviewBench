@@ -115,6 +115,9 @@ def test_formal_and_smoke_jobs_inject_direct_sample_inputs_and_templates(
     (prompts / "task-network-smoke.md").write_text(
         "network template", encoding="utf-8"
     )
+    (prompts / "task-webview-smoke.md").write_text(
+        "webview template", encoding="utf-8"
+    )
     sample_spec = SampleSpec("sample", apk, metadata, avd, network_route="upstream")
     test = profile("test")
     judge = profile("judge")
@@ -148,8 +151,12 @@ def test_formal_and_smoke_jobs_inject_direct_sample_inputs_and_templates(
         config,
         AgentJob(sample_spec, test, 1, "agent-judge-network-smoke"),
     )
+    webview = task_for_job(
+        config,
+        AgentJob(sample_spec, test, 1, "agent-judge-webview-smoke"),
+    )
 
-    for task in (formal, smoke, network):
+    for task in (formal, smoke, network, webview):
         assert task.analysis_apk == apk
         assert task.metadata == metadata
         assert task.preinstalled_avd == avd
@@ -163,6 +170,9 @@ def test_formal_and_smoke_jobs_inject_direct_sample_inputs_and_templates(
     assert network.prompt == "network template"
     assert network.grader == "agent-judge-network-smoke"
     assert network.smoke_marker == "/data/local/tmp/webviewbench-network-smoke.txt"
+    assert webview.prompt == "webview template"
+    assert webview.grader == "agent-judge-webview-smoke"
+    assert webview.smoke_marker == "/data/local/tmp/webviewbench-webview-smoke.txt"
 
 
 def result(code: int) -> RunResult:

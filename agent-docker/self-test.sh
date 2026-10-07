@@ -19,6 +19,13 @@ pgrep --version
 pkill --version
 ps -p "$$" -o pid=,comm=
 
+echo '== network tools =='
+ss --version
+netstat --version
+
+echo '== curl =='
+curl --version
+
 echo '== python3 =='
 python3 --version
 test "$(python3 --version)" = "Python 3.11.9"

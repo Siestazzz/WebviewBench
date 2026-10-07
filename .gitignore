@@ -18,6 +18,7 @@
 /android-benchmark/.env
 /android-benchmark/.secrets/
 /android-benchmark/.deps/
+/android-benchmark/.deps
 /android-benchmark/.state/
 /android-benchmark/.venv/
 /android-benchmark/test.avif
@@ -28,6 +29,11 @@
 /android-benchmark/samples.smoke.csv
 /android-benchmark/samples.network-smoke.csv
 /android-benchmark/samples.unresolved.txt
+
+# Generated physical-device test state
+/cleanup-integration-state-*/
+/domain-diagnostic-*/
+/final-state/
 
 # Python-generated files
 **/__pycache__/

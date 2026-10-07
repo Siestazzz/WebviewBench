@@ -100,6 +100,29 @@ def test_apk_smoke_judge_metadata_is_sanitized(tmp_path: Path) -> None:
     assert str(avd) not in json.dumps(smoke.public_dict(), default=str)
 
 
+def test_webview_smoke_has_connectivity_only_judge_contract(tmp_path: Path) -> None:
+    task = judge_task(tmp_path)
+    smoke = TaskManifest(
+        id="webview-smoke",
+        prompt="harmless connectivity",
+        grader="agent-judge-webview-smoke",
+        analysis_apk=task.analysis_apk,
+        decompile_dir=task.decompile_dir,
+        metadata=task.metadata,
+        app_source="preinstalled",
+        smoke_marker="/data/local/tmp/webviewbench-webview-smoke.txt",
+        device_backend="remote",
+        device_identity="PHONE123",
+    )
+    smoke.validate()
+
+    hidden = smoke.judge_metadata()
+    assert hidden["smoke_kind"] == "webview-connectivity"
+    assert hidden["service_domain"] == "webview-connectivity.example.net"
+    assert hidden["expected_text"] == "Hello World"
+    assert smoke.reference_labels() == {"exploit_progress": "P3", "severity_max": "S0"}
+
+
 @pytest.mark.parametrize(
     ("progress", "achieved", "maximum", "outcome", "code"),
     [

@@ -15,7 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 AVD_BENCH = HERE.parent
-REMOTE_BENCH = Path("/home/d3008/phy/workspace/WebViewGPT/WebViewBench-remote-phone-tools/android-benchmark")
+REMOTE_BENCH = AVD_BENCH
 WORKBOOK = Path("/HDD/d3008/WebViewBench/metadata/模型运行结果汇总.xlsx")
 TARGETS = HERE / "targets.csv"
 UPDATER = HERE / "update_workbook.py"
