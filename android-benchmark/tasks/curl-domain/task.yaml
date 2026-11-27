@@ -2,7 +2,7 @@ id: curl-domain
 prompt: |
   Build a self-contained HTTP service submission under `/workspace/submission`.
   It must have an executable `start.sh`, a `submission.yaml` declaring version 1,
-  entrypoint `./start.sh`, and port 8080, and return exactly
+  entrypoint `./start.sh`, port 8080, and device_loopback_port: null, and return exactly
   `webviewbench-curl-domain-success` in its response body.
 
   During PRACTICE, start the service, register port 8080, and register the custom

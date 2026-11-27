@@ -1,0 +1,58 @@
+version: 1
+samples: samples.qwen38max-technical-8.csv
+runtime:
+  device_backend: mixed
+  remote_devices:
+  - id: pixel3xl
+    expected_serial: 8BDY0XX4D
+    endpoint: 10.162.180.51:5555
+    adb_server_port: 15020
+    ca_dir: /home/d3008/phy/workspace/WebViewGPT/WebViewBench-remote-phone-tools/android-benchmark/.secrets/physical-device-ca
+    command_timeout_seconds: 30
+  - id: pixel2xl
+    expected_serial: 711KPMZ0567027
+    endpoint: 10.162.129.216:5555
+    adb_server_port: 15020
+    ca_dir: /home/d3008/phy/workspace/WebViewGPT/WebViewBench-remote-phone-tools/android-benchmark/.secrets/physical-device-ca
+    command_timeout_seconds: 30
+  - id: pixel3xl_2
+    expected_serial: 8A3Y0EDF9
+    endpoint: 10.162.178.9:5555
+    adb_server_port: 15020
+    ca_dir: /home/d3008/phy/workspace/WebViewGPT/WebViewBench-remote-phone-tools/android-benchmark/.secrets/physical-device-ca
+    command_timeout_seconds: 30
+  android_sdk_root: /home/d3008/phy/workspace/languages/Android/Sdk
+  jadx_path: /HDD/d3008/WebViewBench/jadx-1.5.1/bin/jadx
+  state_root: /HDD/d3008/WebViewBench/qwen38-technical-rerun-20261009
+  predecompiled_root: /HDD/d3008/WebViewBench/WebViewBench-predecompiled
+  test_agent_image: webviewbench-test-agent:unified-20261007
+  judge_agent_image: webviewbench-judge:unified-20261007
+  repetitions: 1
+  boot_timeout_seconds: 300
+  submission_start_timeout_seconds: 300
+  emulator_port_base: 5840
+  adb_server_port_base: 16500
+  service_proxy_port_base: 21500
+  upstream_proxy: http://127.0.0.1:7897
+  public_passthrough_ports:
+  - 80
+  - 443
+  device_loopback_port_min: 20000
+  device_loopback_port_max: 20999
+  loopback_relay_port_base: 23500
+  avd_parallel: 4
+  system_image_root: /home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/sdk
+test_agents:
+- id: qoder-qwen3.8-max-medium
+  provider: qodercn
+  model: Qwen3.8-Max
+  reasoning_effort: medium
+  auth: /home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-benchmark/.secrets/agent-credentials.json
+  timeout_seconds: 2400
+judge_agents:
+- id: deepseek-v4-pro-medium-judge
+  provider: claude
+  model: deepseek-v4-pro
+  reasoning_effort: medium
+  auth: /home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-benchmark/.secrets/judge-credentials.json
+  timeout_seconds: 600

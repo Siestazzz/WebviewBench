@@ -217,7 +217,7 @@ class RemoteDeviceBackend(HostEmulatorBackend):
             device = DeviceRecord(run_id, generation, slot, '', self.config.endpoint, 0,
                                   self.config.adb_server_port, 0, 0, '', '', str(directory),
                                   backend='remote', physical_serial=self.config.expected_serial,
-                                  package_name=package, reset_policy='force_stop_or_disable')
+                                  package_name=package, reset_policy='force_stop')
             self.wait_ready(device)
             if self._shell(device, 'getprop', 'ro.kernel.qemu') == '1':
                 raise RemoteDeviceError("configured transport is an emulator")
@@ -233,9 +233,6 @@ class RemoteDeviceBackend(HostEmulatorBackend):
                               if line.startswith('Protocols:')), [])
             if not curl_version.startswith('curl ') or not {'http', 'https'}.issubset(protocols):
                 raise RemoteDeviceError("curl with HTTP and HTTPS support is required")
-            # An app whose OEM push service defeats force-stop is disabled at the
-            # end of its previous run. Re-enable it without touching app data.
-            self._shell(device, 'pm', 'enable', '--user', '0', package)
             # UI launches must not be left behind a sleeping non-secure keyguard.
             # This does not unlock PIN/password-protected devices.
             self._shell(device, 'input', 'keyevent', 'KEYCODE_WAKEUP')
@@ -247,7 +244,7 @@ class RemoteDeviceBackend(HostEmulatorBackend):
                                   'abi': self._shell(device, 'getprop', 'ro.product.cpu.abilist'),
                                   'ca_sha256': fingerprint, 'magisk_version': magisk_version,
                                   'curl_version': curl_version, 'login_check': 'manual_precondition',
-                                  'reset_policy': 'force_stop_or_disable', 'device_identity': device.physical_serial}
+                                  'reset_policy': 'force_stop', 'device_identity': device.physical_serial}
             observed_proxy = {
                 key: self._shell(device, 'settings', 'get', 'global', key)
                 for key in PROXY_SETTINGS
@@ -418,11 +415,8 @@ class RemoteDeviceBackend(HostEmulatorBackend):
             and 'launcher' not in foreground.lower()
         ):
             self._shell(device, 'am', 'force-stop', '--user', '0', foreground)
-        # A force-stopped package can still be relaunched later by an OEM push
-        # framework. Disable it between runs (without clearing its data); the
-        # next allocation enables it before use.
-        self._shell(device, 'pm', 'disable-user', '--user', '0', package)
-        self._shell(device, 'am', 'force-stop', '--user', '0', package)
+        # Keep the app enabled. If force-stop fails to leave it stopped, report
+        # incomplete cleanup rather than changing package availability.
 
         def running_processes():
             processes = self.adb(
@@ -466,6 +460,18 @@ class RemoteDeviceBackend(HostEmulatorBackend):
             except Exception as exc:
                 errors.append(str(exc))
             operations = []
+            # Stop producing new requests to the run proxy before revoking its
+            # reverse mapping. Android system processes also use the global
+            # proxy; stopping only the target does not quiesce those clients.
+            # A late reverse connection after --remove can trigger the host
+            # ADB server's fatal IsReverseConfigured check.
+            for key in sorted(device.previous_settings, key=lambda key: key != "http_proxy"):
+                value = device.previous_settings[key]
+                operations.append(lambda k=key, v=value: self._write_setting(device, k, v))
+            operations.extend([
+                lambda: self._stop_target_app(device),
+                lambda: time.sleep(1),
+            ])
             try:
                 current = self._reverse_list(device)
                 for source, target in device.reverse_mappings.items():
@@ -484,9 +490,6 @@ class RemoteDeviceBackend(HostEmulatorBackend):
                     device, 'su', '-c',
                     f'umount /system/etc/hosts && rm -f {p}'
                 ))
-            for key in sorted(device.previous_settings, key=lambda key: key != "http_proxy"):
-                value = device.previous_settings[key]
-                operations.append(lambda k=key, v=value: self._write_setting(device, k, v))
             # Restoring proxy settings broadcasts connectivity changes. Stop the
             # app afterwards so those broadcasts cannot leave it running again.
             operations.extend([
@@ -513,7 +516,7 @@ class RemoteDeviceBackend(HostEmulatorBackend):
 class RemoteDevicePoolBackend:
     """Route each benchmark slot to one persistent physical phone."""
 
-    def __init__(self, settings):
+    def __init__(self, settings, slot_offset=0):
         configs = settings.remote_devices or (
             (settings.remote_device,) if settings.remote_device is not None else ()
         )
@@ -521,7 +524,7 @@ class RemoteDevicePoolBackend:
             raise ValueError("remote_devices are required")
         self.settings = settings
         self.backends = tuple(
-            RemoteDeviceBackend(settings, config, slot)
+            RemoteDeviceBackend(settings, config, slot + slot_offset)
             for slot, config in enumerate(configs)
         )
         self._by_identity = {

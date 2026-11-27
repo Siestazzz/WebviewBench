@@ -68,6 +68,7 @@ def test_run_model_cleans_relay_when_secret_setup_fails(tmp_path: Path) -> None:
     apk.write_bytes(b"apk")
     relay = SimpleNamespace(pid=4242)
     terminated: list[int] = []
+    runner._check_submission_writable = lambda workspace: None
     runner._proxy_environment = lambda slot, logs: ({}, relay)
     runner._prepare_provider_secret_volume = lambda *args: (_ for _ in ()).throw(
         RuntimeError("secret setup failed")
@@ -121,3 +122,30 @@ def test_claude_secret_is_scoped_to_selected_provider(tmp_path: Path) -> None:
         "version": 1,
         "claude": {"api_key": "claude-key", "base_url": "https://example.test"},
     }
+
+
+def test_prepare_workspace_makes_nested_inputs_writable_preserves_executable(tmp_path):
+    sub = tmp_path / 'submission'
+    nested = sub / 'nested'
+    nested.mkdir(parents=True)
+    regular = nested / 'data'; regular.write_text('payload'); regular.chmod(0o444)
+    script = nested / 'start.sh'; script.write_text('#!/bin/sh\n'); script.chmod(0o555)
+    nested.chmod(0o555)
+    AgentRunner._prepare_submission_workspace(tmp_path)
+    assert nested.stat().st_mode & 0o777 == 0o777
+    assert regular.stat().st_mode & 0o777 == 0o666
+    assert script.stat().st_mode & 0o777 == 0o777
+    assert regular.read_text() == 'payload'
+
+
+def test_workspace_preflight_failure_is_reported_and_container_removed(tmp_path):
+    calls = []
+    container = SimpleNamespace(start=lambda: calls.append('start'),
+        wait=lambda **kw: {'StatusCode': 1}, logs=lambda: b'Permission denied',
+        remove=lambda **kw: calls.append('remove'))
+    runner = object.__new__(AgentRunner)
+    runner.settings = SimpleNamespace(test_agent_image='test')
+    runner.docker = SimpleNamespace(containers=SimpleNamespace(create=lambda *a, **kw: container))
+    with pytest.raises(RuntimeError, match='not writable.*Permission denied'):
+        runner._check_submission_writable(tmp_path)
+    assert calls == ['start', 'remove']

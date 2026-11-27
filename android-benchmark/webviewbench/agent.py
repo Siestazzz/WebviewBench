@@ -20,6 +20,7 @@ from .run_names import resource_id
 from .config import Settings
 from .models import DeviceRecord, TaskManifest
 from .prompts import load_prompt
+from .services import submission_network_context
 
 
 MODEL_MEM_LIMIT = "8g"
@@ -49,9 +50,9 @@ class AgentRunner:
         thinking: str = "",
         thinking_budget: int | None = None,
     ) -> int:
-        if provider not in {"claude", "codex", "qodercn"}:
+        if provider not in {"claude", "codex", "qodercn", "mini"}:
             raise ValueError(f"unsupported provider: {provider}")
-        if provider == "qodercn" and not credentials.is_file():
+        if provider in {"qodercn", "mini"} and not credentials.is_file():
             raise FileNotFoundError(credentials)
         if provider == "claude" and not self.has_claude_credentials(credentials):
             raise ValueError("Claude-compatible credentials are not configured")
@@ -63,7 +64,7 @@ class AgentRunner:
         evidence = run_root / "practice-evidence"
         state = run_root / "test-state"
         workspace.mkdir(parents=True, exist_ok=True)
-        (workspace / "submission").mkdir(exist_ok=True)
+        self._prepare_submission_workspace(workspace)
         logs.mkdir(parents=True, exist_ok=True)
         evidence.mkdir(parents=True, exist_ok=True)
         state.mkdir(parents=True, exist_ok=True)
@@ -71,6 +72,7 @@ class AgentRunner:
         logs.chmod(0o777)
         evidence.chmod(0o777)
         state.chmod(0o777)
+        self._check_submission_writable(workspace)
         container_name = f"wvb-{provider}-{resource_id(run_id, 10)}"
         prompt = self._agent_prompt(task)
         relay = None
@@ -217,6 +219,43 @@ class AgentRunner:
         return volumes
 
 
+    @staticmethod
+    def _prepare_submission_workspace(workspace: Path) -> None:
+        submission = workspace / "submission"
+        submission.mkdir(exist_ok=True)
+        # Host and container UIDs differ, including on root-squashed mounts.
+        # Only prepare mutable PRACTICE files; never modify frozen submissions.
+        for path in [submission, *submission.rglob("*")]:
+            if path.is_symlink():
+                raise ValueError(f"submission workspace contains a symlink: {path}")
+            if path.is_dir():
+                path.chmod(path.stat().st_mode | 0o777)
+            elif path.is_file():
+                path.chmod(path.stat().st_mode | 0o666)
+            else:
+                raise ValueError(f"unsupported submission workspace entry: {path}")
+
+    def _check_submission_writable(self, workspace: Path) -> None:
+        # Run with the actual image USER, no credentials/network/model invocation.
+        container = self.docker.containers.create(
+            self.settings.test_agent_image, entrypoint=["python3", "-c"],
+            command=["import tempfile,pathlib; "
+                     "d=tempfile.TemporaryDirectory(dir='/workspace/submission'); "
+                     "p=pathlib.Path(d.name)/'nested'; p.mkdir(); "
+                     "(p/'probe').write_text('ok'); d.cleanup()"],
+            network_mode="none", cap_drop=["ALL"],
+            security_opt=["no-new-privileges:true"],
+            volumes={str(workspace): {"bind": "/workspace", "mode": "rw"}},
+            labels={"webviewbench.role": "workspace-preflight"},
+        )
+        try:
+            container.start()
+            if container.wait(timeout=30)["StatusCode"] != 0:
+                detail = container.logs().decode(errors="replace")[-2000:]
+                raise RuntimeError(f"Agent submission directory is not writable: {detail}")
+        finally:
+            container.remove(force=True)
+
     def _agent_prompt(self, task: TaskManifest) -> str:
         base = load_prompt(
             self.settings.project_root, "agent-base", timeout_seconds=task.timeout_seconds
@@ -258,7 +297,7 @@ class AgentRunner:
         (runtime / "network-ready").unlink(missing_ok=True)
         context_path = source.parent / "submission-context.json"
         context = json.loads(context_path.read_text()) if context_path.is_file() else {}
-        (runtime / "config.json").write_text(json.dumps({**context, **manifest}))
+        (runtime / "config.json").write_text(json.dumps({**submission_network_context(manifest, context), **manifest}))
         (runtime / "config.json").chmod(0o644)
         volumes = {
             str(runtime): {"bind": "/run/webviewbench", "mode": "ro"},
@@ -580,6 +619,12 @@ class AgentRunner:
         if provider == "qodercn":
             raw = json.loads(source.read_text(encoding="utf-8"))
             payload = {"version": raw.get("version", 1), "qodercn": raw["qodercn"]}
+        elif provider == "mini":
+            raw = json.loads(source.read_text(encoding="utf-8"))
+            config = raw.get("mini")
+            if not isinstance(config, dict) or not isinstance(config.get("api_key"), str) or not config["api_key"].strip():
+                raise ValueError("mini credentials require api_key")
+            payload = {"version": 1, "mini": {k: config[k] for k in ("api_key", "base_url") if k in config}}
         elif provider == "claude":
             raw = (
                 json.loads(source.read_text(encoding="utf-8"))

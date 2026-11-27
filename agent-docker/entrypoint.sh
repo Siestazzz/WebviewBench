@@ -49,6 +49,9 @@ run_agent_and_capture_native() {
 }
 
 case "$AGENT_PROVIDER" in
+  mini)
+    run_agent python3 -m minagent.benchmark_entry
+    ;;
   qodercn)
     readonly SETTINGS_DIR="${HOME}/.qoder-cn"
     mkdir -p "$SETTINGS_DIR"
@@ -143,7 +146,7 @@ case "$AGENT_PROVIDER" in
     run_agent "${args[@]}"
     ;;
   *)
-    echo "Unsupported AGENT_PROVIDER: $AGENT_PROVIDER (expected claude, qodercn or codex)." >&2
+    echo "Unsupported AGENT_PROVIDER: $AGENT_PROVIDER (expected mini, claude, qodercn or codex)." >&2
     exit 64
     ;;
 esac

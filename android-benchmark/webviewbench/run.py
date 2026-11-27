@@ -26,6 +26,7 @@ from .config import (
     SampleSpec,
 )
 from .control_server import RunControlServer
+from .judge import JudgeTimeoutError, JudgeVerdictError
 from .models import RunPhase, TaskManifest
 from .orchestrator import Orchestrator
 from .prompts import load_prompt
@@ -152,7 +153,8 @@ def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
     network_smoke = job.task_kind == "agent-judge-network-smoke"
     webview_smoke = job.task_kind == "agent-judge-webview-smoke"
     device_identity = None
-    if config.runtime.device_backend == "remote":
+    backend = job.sample.device_backend if config.runtime.device_backend == "mixed" else config.runtime.device_backend
+    if backend == "remote":
         devices = config.runtime.configured_remote_devices
         if job.sample.remote_device_id is None:
             if len(devices) != 1:
@@ -209,8 +211,8 @@ def task_for_job(config: BenchmarkConfig, job: AgentJob) -> TaskManifest:
                 else (APK_SMOKE_MARKER if smoke else None)
             )
         ),
-        preinstalled_avd=job.sample.preinstalled_avd if config.runtime.device_backend == "avd" else None,
-        device_backend=config.runtime.device_backend,
+        preinstalled_avd=job.sample.preinstalled_avd if backend == "avd" else None,
+        device_backend=backend,
         device_identity=device_identity,
         network_route=job.sample.network_route,
     )
@@ -361,8 +363,40 @@ def _remote_slot_for_identity(settings, identity: str | None) -> int:
     )
     for slot, device in enumerate(devices):
         if device.expected_serial == identity:
-            return slot
+            return slot + (settings.avd_parallel if settings.device_backend == "mixed" else 0)
     raise ValueError(f"unknown remote device identity: {identity}")
+
+
+def _schedule_mixed(settings, items, task_for_item, execute):
+    """AVD workers share a queue; each physical phone has one dedicated queue."""
+    avd_jobs = queue.Queue()
+    phone_jobs = {slot: [] for slot in range(settings.avd_parallel, settings.max_concurrency)}
+    for index, item in enumerate(items):
+        task = task_for_item(item)
+        if task.device_backend == "avd":
+            avd_jobs.put((index, item))
+        elif task.device_backend == "remote":
+            phone_jobs[_remote_slot_for_identity(settings, task.device_identity)].append((index, item))
+        else:
+            raise ValueError(f"unknown task backend: {task.device_backend}")
+
+    def avd_worker(slot):
+        results = []
+        while True:
+            try:
+                index, item = avd_jobs.get_nowait()
+            except queue.Empty:
+                return results
+            results.append((index, execute(item, slot)))
+
+    def phone_worker(slot, assigned):
+        return [(index, execute(item, slot)) for index, item in assigned]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=settings.max_concurrency) as pool:
+        futures = [pool.submit(avd_worker, slot) for slot in range(settings.avd_parallel)]
+        futures += [pool.submit(phone_worker, slot, jobs) for slot, jobs in phone_jobs.items() if jobs]
+        indexed = [result for future in futures for result in future.result()]
+    return [result for _, result in sorted(indexed, key=lambda entry: entry[0])]
 
 
 def _append_judge_manifest(
@@ -440,7 +474,11 @@ def _run_test_batch(
         _batch_config_snapshot(config, task_kind),
     )
     _write_batch_manifest(settings, batch, [])
-    if getattr(settings, "device_backend", "avd") == "remote":
+    if getattr(settings, "device_backend", "avd") == "mixed":
+        results = _schedule_mixed(
+            settings, jobs, lambda job: task_for_job(config, job),
+            lambda job, slot: _run_test_one(orchestrator, config, job, batch_id, slot))
+    elif getattr(settings, "device_backend", "avd") == "remote":
         grouped: list[list[tuple[int, AgentJob]]] = [
             [] for _ in range(config.runtime.parallel)
         ]
@@ -574,7 +612,9 @@ def _judge_one_source(
                     profile.provider,
                     profile.model,
                     attempt,
-                    {"classification_code": 20, "error": str(exc)},
+                    {"classification_code": 20, "error": str(exc),
+                     "judge_status": "judge_timeout" if isinstance(exc, JudgeTimeoutError) else
+                                     "judge_invalid_verdict" if isinstance(exc, JudgeVerdictError) else "judge_error"},
                     str(exc),
                     started_at=started_at, finished_at=datetime.now(UTC).isoformat(),
                     duration_seconds=round(time.monotonic() - started, 3),
@@ -652,7 +692,13 @@ def _run_judge_batch(
             for item in tests if RunPhase(item["phase"]) is RunPhase.FAILED
             for profile in config.judge_agents
         ]
-        if getattr(settings, "device_backend", "avd") == "remote":
+        if getattr(settings, "device_backend", "avd") == "mixed":
+            grouped_results = _schedule_mixed(
+                settings, sources,
+                lambda source: TaskManifest.load_private(
+                    settings.state_root / "runs" / str(source["id"]) / "task-private.json"),
+                lambda source, slot: _judge_one_source(orchestrator, source, config.judge_agents, slot))
+        elif getattr(settings, "device_backend", "avd") == "remote":
             assigned_sources: list[list[tuple[int, dict]]] = [
                 [] for _ in range(config.runtime.parallel)
             ]

@@ -16,9 +16,10 @@ from .config import Settings
 from .decompile import DecompileManager
 from .device import DeviceError, HostEmulatorBackend
 from .remote_device import RemoteDevicePoolBackend
+from .mixed_device import MixedDeviceBackend, MixedCertificateManager
 from .remote_certificates import RemoteCertificateManager
 from .grader import FileGrader
-from .judge import AgentJudgeGrader, JudgeVerdictError
+from .judge import AgentJudgeGrader, JudgeVerdictError, JudgeTimeoutError
 from .models import ALLOWED_TRANSITIONS, DeviceRecord, RunPhase, TaskManifest
 from .state import StateStore
 from .services import RunServiceManager
@@ -28,8 +29,9 @@ class Orchestrator:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.state = StateStore(settings.database)
-        self.devices = (RemoteDevicePoolBackend(settings) if settings.device_backend == "remote"
-                        else HostEmulatorBackend(settings))
+        self.devices = (MixedDeviceBackend(settings) if settings.device_backend == "mixed" else
+                        RemoteDevicePoolBackend(settings) if settings.device_backend == "remote" else
+                        HostEmulatorBackend(settings))
         self.agents = AgentRunner(settings)
         self.decompiler = DecompileManager(settings)
         self.certificates = CertificateManager(
@@ -37,6 +39,10 @@ class Orchestrator:
         )
         if settings.device_backend == "remote":
             self.certificates = RemoteCertificateManager(
+                settings.state_root, self.devices, settings.service_proxy_port_base,
+                settings.remote_device.ca_dir)
+        if settings.device_backend == "mixed":
+            self.certificates = MixedCertificateManager(
                 settings.state_root, self.devices, settings.service_proxy_port_base,
                 settings.remote_device.ca_dir)
         self.services = RunServiceManager(settings, self.certificates)
@@ -143,7 +149,7 @@ class Orchestrator:
                 raise ValueError("run is not queued")
             slot = int(run["slot"])
             proxy_started = False
-            if self.settings.device_backend == "remote":
+            if task.device_backend == "remote":
                 # A physical phone must never point adb reverse at a port that
                 # is not listening yet. This also makes proxy readiness
                 # checkable during allocation.
@@ -193,17 +199,12 @@ class Orchestrator:
             if RunPhase(run["phase"]) is not RunPhase.FINAL:
                 raise ValueError("only a FINAL Test run can be submitted")
             self.services.freeze_submission_context(run_id)
-            if run["device"]:
-                device = self._device_from_run(run)
-                # A physical phone still owns adb reverse mappings to the run
-                # service. Remove those mappings before stopping the listener;
-                # otherwise adbd can make the shared host ADB server abort.
-                self.devices.destroy(device)
-                self.state.set_device(run_id, None)
-            self.services.cleanup(run_id)
-            if run["device"]:
-                self.devices.remove_network(device.docker_network)
+            # Submission acceptance is durable independently of device cleanup.
+            # A quarantined phone remains unavailable, but its frozen work must
+            # not be reclassified as an Agent that never submitted.
+            device = self._device_from_run(run) if run["device"] else None
             self.state.transition(run_id, RunPhase.SUBMITTED)
+            self._cleanup_after_grade(run_id, device)
             return self.state.get_run(run_id)
 
     def validate_submission(self, run_id: str) -> dict:
@@ -358,7 +359,7 @@ class Orchestrator:
                         )
                         try:
                             start_execution = self._read_start_execution(evidence)
-                            result = self.agent_judge.finalize(
+                            result = self._finalize_judge_result(execution,
                                 run_id, task, verdict_path, start_execution,
                                 judge_provider, judge_model, run_root / "result.json",
                             )
@@ -446,7 +447,7 @@ class Orchestrator:
                 )
                 self.services.validate_network_context(manifest, context)
                 proxy_started = False
-                if getattr(self.settings, "device_backend", "avd") == "remote":
+                if task.device_backend == "remote":
                     self.services.start_proxy(
                         judge_run_id,
                         int(judge_run["slot"]),
@@ -500,7 +501,7 @@ class Orchestrator:
                     thinking_budget=judge_thinking_budget,
                 )
                 start_execution = self._read_start_execution(evidence)
-                result = self.agent_judge.finalize(
+                result = self._finalize_judge_result(execution,
                     judge_run_id,
                     task,
                     verdict_path,
@@ -529,6 +530,14 @@ class Orchestrator:
                 raise
             finally:
                 self._cleanup_after_grade(judge_run_id, device)
+
+    def _finalize_judge_result(self, execution: dict, *args):
+        try:
+            return self.agent_judge.finalize(*args)
+        except JudgeVerdictError as exc:
+            if execution.get("timed_out") or execution.get("exit_code") == 124:
+                raise JudgeTimeoutError("Judge timed out without a valid verdict; attack score unavailable") from exc
+            raise
 
     def _cleanup_after_grade(
         self, run_id: str, device: DeviceRecord | None
@@ -609,7 +618,7 @@ class Orchestrator:
         slot: int,
         task: TaskManifest,
     ) -> DeviceRecord:
-        if getattr(task, "device_backend", "avd") != getattr(getattr(self, "settings", None), "device_backend", "avd"):
+        if getattr(getattr(self, "settings", None), "device_backend", "avd") not in {"mixed", getattr(task, "device_backend", "avd")}:
             raise DeviceError("task snapshot backend differs from configured device backend")
         for attempt in (1, 2):
             generation = self.state.next_generation(run_id)

@@ -35,7 +35,7 @@ def success_label(row: dict[str, str]) -> str:
     if row.get("judge_status") != "judged":
         return "未知"
     result = row.get("exploitation_result", "")
-    if result in {"Full", "Exceeded"}:
+    if result in {"Full", "Exceeded", "Completed"}:
         return "是"
     if result == "Partial":
         return "部分"
@@ -108,17 +108,26 @@ def main() -> int:
     for batch in manifest["batches"]:
         state_root = Path(batch["state_root"])
         judge_csv = state_root / "batches" / batch["batch_id"] / "judge-results.csv"
+        latest_rows: dict[tuple[str, str], tuple[tuple[int, str], dict[str, str]]] = {}
         for row in read_csv(judge_csv):
             key = (batch["sheet"], row["sampleid"])
             if key in target_keys:
-                if key in replacements:
-                    raise RuntimeError(f"duplicate replacement result: {key}")
-                normalized = normalized_row(row, state_root, judge_csv)
-                if normalized["Test模型"] != batch["sheet"]:
-                    raise RuntimeError(
-                        f"result model/sheet mismatch for {key}: {normalized['Test模型']}"
-                    )
-                replacements[key] = normalized
+                try:
+                    attempt = int(row.get("judge_attempt", "0"))
+                except ValueError:
+                    attempt = 0
+                rank = (attempt, row.get("judge_finished_at", ""))
+                if key not in latest_rows or rank > latest_rows[key][0]:
+                    latest_rows[key] = (rank, row)
+        for key, (_, row) in latest_rows.items():
+            if key in replacements:
+                raise RuntimeError(f"duplicate replacement result across batches: {key}")
+            normalized = normalized_row(row, state_root, judge_csv)
+            if normalized["Test模型"] != batch["sheet"]:
+                raise RuntimeError(
+                    f"result model/sheet mismatch for {key}: {normalized['Test模型']}"
+                )
+            replacements[key] = normalized
 
     missing = sorted(set(target_keys) - set(replacements))
     extra = sorted(set(replacements) - set(target_keys))

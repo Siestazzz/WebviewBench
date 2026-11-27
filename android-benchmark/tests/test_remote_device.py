@@ -149,9 +149,13 @@ def test_release_only_stops_target_clears_logcat_and_restores_owned_routes(phone
     first_stop = commands.index(('-s', device.serial, 'shell', 'am force-stop --user 0 org.example.target'))
     first_remove = next(i for i, args in enumerate(commands) if args[2:4] == ('reverse', '--remove'))
     assert first_stop < first_remove
+    proxy_restores = [i for i, args in enumerate(commands)
+                      if args[:3] == ('-s', device.serial, 'shell')
+                      and 'settings ' in str(args[3:])]
+    assert proxy_restores and max(proxy_restores) < first_remove
     assert phone.current == phone.original
     assert phone.mappings == {'tcp:29999':'tcp:29998'}
-    assert phone.status['enabled'] is False
+    assert phone.status['enabled'] is True
     assert not b.lease_path.exists()
     assert b._lease_fd is None
     assert not any(any(word in str(args) for word in ('reboot','kill-server','disconnect','uninstall','pm clear','rm -','emu')) for args in commands)
@@ -253,17 +257,29 @@ def test_domain_route_is_idempotent_and_clear_preserves_other_routes(phone):
     backend.destroy(device)
 
 
-def test_release_disables_app_if_oem_service_restarts_it(phone):
+def test_release_does_not_disable_app_if_oem_service_restarts_it(phone):
     backend = phone.backend
     device = backend.allocate('survives', 1, 0, phone.task)
     phone.status['target_processes'] = ['org.example.target:push']
-    backend.destroy(device)
-    assert phone.status['enabled'] is False
-    assert phone.status['target_processes'] == []
-
-    next_device = backend.allocate('next-run', 1, 0, phone.task)
+    with pytest.raises(RemoteDeviceError, match='cleanup incomplete'):
+        backend.destroy(device)
     assert phone.status['enabled'] is True
-    backend.destroy(next_device)
+    assert not any('disable-user' in str(args) for _, args in phone.commands)
+    assert backend.lease_path.exists()
+    assert backend._dirty
+    with pytest.raises(RemoteDeviceError):
+        backend.allocate('next-run', 1, 0, phone.task)
+
+
+def test_allocation_and_release_preserve_package_enabled_state(phone):
+    phone.status['enabled'] = False
+    device = phone.backend.allocate('legacy-disabled', 1, 0, phone.task)
+    assert phone.status['enabled'] is False
+    assert device.reset_policy == 'force_stop'
+    phone.backend.destroy(device)
+    assert phone.status['enabled'] is False
+    assert not any('pm enable' in str(args) or 'disable-user' in str(args)
+                   for _, args in phone.commands)
 
 
 def test_independent_instances_cannot_lease_same_phone(phone):

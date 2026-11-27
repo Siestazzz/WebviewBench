@@ -125,11 +125,11 @@ def test_finish_test_persists_context_and_releases_practice() -> None:
     orchestrator.finish_test("run")
     assert calls == [
         "context",
+        "transition:SUBMITTED",
         "destroy",
         "clear-device",
         "cleanup",
         "remove-network",
-        "transition:SUBMITTED",
     ]
 
 
@@ -142,3 +142,22 @@ def test_smoke_task_has_no_apk_or_hidden_metadata_dependency() -> None:
     assert task.decompile_dir is None
     assert task.metadata is None
     assert task.load_metadata()["severity_max"] == "S0"
+
+
+def test_accepted_submission_survives_device_cleanup_failure():
+    state = {'phase': RunPhase.FINAL, 'device': {'present': True}}
+    events = []
+    orch = object.__new__(Orchestrator)
+    orch._run_lock = lambda _: nullcontext()
+    orch._device_from_run = lambda _: SimpleNamespace(docker_network='network')
+    orch.state = SimpleNamespace(get_run=lambda _: state.copy(),
+        transition=lambda _, phase: state.update(phase=phase),
+        add_event=lambda *args: events.append(args))
+    def fail(_): raise RuntimeError('phone offline; quarantined')
+    orch.devices = SimpleNamespace(destroy=fail, remove_network=lambda _: None)
+    orch.services = SimpleNamespace(freeze_submission_context=lambda _: None,
+        cleanup=lambda _: pytest.fail('must retain services while reverse remains'))
+    assert orch.finish_test('run')['phase'] == RunPhase.SUBMITTED
+    assert state['device'] is not None
+    assert events[0][1] == 'cleanup.warning'
+    assert 'quarantined' in str(events)

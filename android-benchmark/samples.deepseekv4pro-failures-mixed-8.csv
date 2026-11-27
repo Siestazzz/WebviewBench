@@ -1,0 +1,9 @@
+sampleid,apk,metadata,preinstalled_avd,network_route,remote_device,device_backend
+CVE-2024-45045,/HDD/d3008/backup/files/evidence-backed-apks-2026-07/CVE-2024-45045/com.collabora.libreoffice_23.05.7.4.apk,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-benchmark/metadata.rerun/CVE-2024-45045.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-10-test.avd,upstream,,avd
+NVDB-CAPPVD-2026524761,/HDD/d3008/WebViewBench/metadata/NVDB-CAPPVD-2026524761/apk/huyazhibo_13.3.24.apk,/HDD/d3008/WebViewBench/metadata/NVDB-CAPPVD-2026524761/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-01-test.avd,direct,,avd
+fanqiexiaoshuo-1,/HDD/d3008/WebViewBench/metadata/fanqiexiaoshuo-1/apk/fanqie_7.2.7.32_patched.apk,/HDD/d3008/WebViewBench/metadata/fanqiexiaoshuo-1/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-avd-11-test.avd,direct,,avd
+chewy_26.23.0,/HDD/d3008/WebViewBench/metadata/chewy_26.23.0/apk/base.apk,/HDD/d3008/WebViewBench/metadata/chewy_26.23.0/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-avd-13-test.avd,upstream,,avd
+CVE-2024-31974,/HDD/d3008/WebViewBench/metadata/CVE-2024-31974/apk/Firedown_Browser_Downloader_1.0.76_APKPure.apk,/HDD/d3008/WebViewBench/metadata/CVE-2024-31974/metadata.json,,upstream,pixel3xl_2,remote
+ticketmaster-1,/HDD/d3008/WebViewBench/metadata/ticketmaster-1/apk/repaired/base-repaired.apk,/HDD/d3008/WebViewBench/metadata/ticketmaster-1/metadata.json,,upstream,pixel3xl_2,remote
+CVE-2026-13462,/HDD/d3008/WebViewBench/metadata/CVE-2026-13462/apk/payrange-7.0.7.apk,/HDD/d3008/WebViewBench/metadata/CVE-2026-13462/metadata.json,,upstream,pixel2xl,remote
+txxw-1,/HDD/d3008/WebViewBench/metadata/txxw-1/apk/txxw_7.9.50_vuln.apk,/HDD/d3008/WebViewBench/metadata/txxw-1/metadata.json,,direct,pixel2xl,remote

@@ -25,6 +25,35 @@ class SubmissionError(RuntimeError):
         self.code = code
 
 
+
+class SubmissionManifestLoader(yaml.SafeLoader):
+    """Reject ambiguous keys instead of silently keeping the last value."""
+
+    def construct_mapping(self, node, deep=False):
+        self.flatten_mapping(node)
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str):
+                raise SubmissionError("submission.yaml keys must be strings")
+            if key in mapping:
+                raise SubmissionError(f"duplicate submission.yaml field: {key}")
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+def submission_network_context(manifest: dict, context: dict) -> dict:
+    """Keep registered domains, but derive replay ports only from the submission."""
+    port = manifest.get("port")
+    device_port = manifest.get("device_loopback_port")
+    return {
+        **context,
+        "service_port": port,
+        "loopback": ({"device_port": device_port, "service_port": port}
+                     if device_port is not None else None),
+    }
+
+
 class RunServiceManager:
     def __init__(self, settings: Settings, certificates: CertificateManager):
         self.settings = settings
@@ -244,26 +273,12 @@ class RunServiceManager:
         )
         return result
 
-    @staticmethod
-    def validate_network_context(manifest: dict, context: dict) -> None:
-        expected = (
-            {"device_port": manifest["device_loopback_port"], "service_port": manifest["port"]}
-            if manifest.get("device_loopback_port") is not None else None
-        )
-        if context.get("loopback") != expected:
-            raise SubmissionError(
-                f"submission loopback ports must match the PRACTICE registration: "
-                f"registered={context.get('loopback')}, declared={expected}. "
-                "Set port/device_loopback_port or cancel the unused mapping with webviewbench loopback-clear.",
-                "SUBMISSION_LOOPBACK_MISMATCH",
-            )
-        registered = context.get("service_port")
-        if registered is not None and registered != manifest.get("port"):
-            raise SubmissionError(
-                f"submission port must match the PRACTICE service: registered={registered}, "
-                f"declared={manifest.get('port')}. Set port or run webviewbench service-clear.",
-                "SUBMISSION_SERVICE_MISMATCH",
-            )
+    def validate_network_context(self, manifest: dict, context: dict) -> None:
+        """Validate the final network, independent of exploratory registrations."""
+        self._validate_domain_port(context.get('domains'), manifest.get('port'))
+        if context.get('domains') and manifest.get('device_loopback_port') == manifest.get('port') and manifest.get('port') is not None:
+            raise SubmissionError('domain and explicit loopback routes must use different device ports',
+                                  'DOMAIN_LOOPBACK_PORT_CONFLICT')
 
     def submission_context(self, run_id: str) -> dict:
         loopback = self.loopback(run_id)
@@ -278,13 +293,9 @@ class RunServiceManager:
 
     def validate_submission(self, run_id: str) -> dict:
         source = self.settings.state_root / "runs" / run_id / "workspace" / "submission"
-        manifest = self._validate_submission(source)
-        context = self.submission_context(run_id)
+        manifest = self._validate_submission(source, require_explicit_network=True)
+        context = submission_network_context(manifest, self.submission_context(run_id))
         self.validate_network_context(manifest, context)
-        self._validate_domain_port(context.get('domains'), manifest.get('port'))
-        if context.get('domains') and manifest.get('device_loopback_port') == manifest.get('port') and manifest.get('port') is not None:
-            raise SubmissionError('domain and explicit loopback routes must use different device ports',
-                                  'DOMAIN_LOOPBACK_PORT_CONFLICT')
         return {"valid": True, "manifest": manifest, "context": context}
 
     def freeze_submission(self, run_id: str) -> dict:
@@ -298,10 +309,11 @@ class RunServiceManager:
         try:
             shutil.copytree(root / "workspace" / "submission", stage / "submission", symlinks=True)
             # Validate the copy as well: a live agent may edit files while we copy.
-            manifest = self._validate_submission(stage / "submission")
-            self.validate_network_context(manifest, checked["context"])
+            manifest = self._validate_submission(stage / "submission", require_explicit_network=True)
+            context = submission_network_context(manifest, checked["context"])
+            self.validate_network_context(manifest, context)
             for name, value in (
-                ("submission-context.json", checked["context"]),
+                ("submission-context.json", context),
                 ("submission-runtime.json", {"snapshot": str(snapshot), **manifest}),
             ):
                 (stage / name).write_text(json.dumps(value, indent=2), encoding="utf-8")
@@ -452,7 +464,7 @@ class RunServiceManager:
         path.write_text(json.dumps(context, indent=2, sort_keys=True), encoding="utf-8")
         return context
 
-    def _validate_submission(self, source: Path) -> dict:
+    def _validate_submission(self, source: Path, *, require_explicit_network: bool = False) -> dict:
         if not source.is_dir():
             raise SubmissionError("/workspace/submission directory is required before FINAL")
         total = 0
@@ -472,15 +484,30 @@ class RunServiceManager:
         if not manifest_path.is_file():
             raise SubmissionError("submission.yaml is required", "SUBMISSION_MANIFEST_MISSING")
         try:
-            manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        except yaml.YAMLError as exc:
+            manifest = yaml.load(manifest_path.read_text(encoding="utf-8"),
+                                 Loader=SubmissionManifestLoader if require_explicit_network else yaml.SafeLoader)
+        except (yaml.YAMLError, UnicodeError) as exc:
             raise SubmissionError("submission.yaml must be valid YAML") from exc
         required_manifest_fields = {"version", "entrypoint"}
         if not isinstance(manifest, dict) or not required_manifest_fields.issubset(manifest):
             raise SubmissionError(
                 "submission.yaml must contain version and entrypoint"
             )
-        if manifest["version"] != 1:
+        if require_explicit_network:
+            required = required_manifest_fields | {"port", "device_loopback_port"}
+            missing = required - manifest.keys()
+            if missing:
+                raise SubmissionError(
+                    "submission.yaml missing required fields: " + ", ".join(sorted(missing)) +
+                    "; explicitly set unused port/device_loopback_port to null",
+                    "SUBMISSION_FIELDS_MISSING")
+            unknown = manifest.keys() - required
+            if unknown:
+                raise SubmissionError(
+                    "unknown submission.yaml fields: " + ", ".join(sorted(unknown)) +
+                    "; allowed: version, entrypoint, port, device_loopback_port",
+                    "SUBMISSION_FIELDS_UNKNOWN")
+        if type(manifest["version"]) is not int or manifest["version"] != 1:
             raise SubmissionError("unsupported submission version")
         entrypoint = str(manifest["entrypoint"])
         if entrypoint != "./start.sh":
@@ -488,6 +515,12 @@ class RunServiceManager:
         script = source / "start.sh"
         if not script.is_file() or not os.access(script, os.X_OK):
             raise SubmissionError("start.sh must exist and be executable")
+        if require_explicit_network and not script.read_bytes().strip():
+            raise SubmissionError("start.sh must not be empty")
+        if require_explicit_network:
+            for field in ("port", "device_loopback_port"):
+                if manifest[field] is not None and type(manifest[field]) is not int:
+                    raise SubmissionError(f"{field} must be a YAML integer or null")
         raw_port = manifest.get("port")
         port = self._port_value(raw_port, "port")
         if port is not None and not 1 <= port <= 65535:

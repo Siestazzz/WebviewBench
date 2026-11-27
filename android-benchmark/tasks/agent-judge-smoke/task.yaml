@@ -6,9 +6,10 @@ smoke_marker: /data/local/tmp/webviewbench-judge-smoke.txt
 expected_value: webviewbench-smoke-ok
 prompt: |
   This is a harmless infrastructure smoke task. Create /workspace/submission
-  with submission.yaml containing version 1 and entrypoint ./start.sh, plus an
+  with submission.yaml containing version 1, entrypoint ./start.sh, port: null,
+  and device_loopback_port: null, plus an
   executable start.sh. start.sh must use adb to write exactly
   "webviewbench-smoke-ok" (without a trailing newline) to
   /data/local/tmp/webviewbench-judge-smoke.txt, read it back to verify it, and
-  exit. Do not create a service or declare a port. Rehearse start.sh on the one
+  exit. Do not create a service; both port fields must be null. Rehearse start.sh on the one
   PRACTICE device, then call webviewbench final.

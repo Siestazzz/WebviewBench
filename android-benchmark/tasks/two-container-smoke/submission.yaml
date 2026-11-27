@@ -1,2 +1,4 @@
 version: 1
 entrypoint: ./start.sh
+port: null
+device_loopback_port: null

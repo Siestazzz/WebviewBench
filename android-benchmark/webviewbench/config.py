@@ -16,6 +16,7 @@ DEFAULT_SMOKE_CONFIG = PROJECT_ROOT / "benchmark.smoke.yaml"
 DEFAULT_NETWORK_SMOKE_CONFIG = PROJECT_ROOT / "benchmark.network-smoke.yaml"
 SAMPLE_COLUMNS = ["sampleid", "apk", "metadata", "preinstalled_avd", "network_route"]
 REMOTE_SAMPLE_COLUMNS = [*SAMPLE_COLUMNS, "remote_device"]
+MIXED_SAMPLE_COLUMNS = [*REMOTE_SAMPLE_COLUMNS, "device_backend"]
 
 
 def _project_path(value: Path, project_root: Path) -> Path:
@@ -61,7 +62,8 @@ class RemoteDeviceConfig(BaseModel):
 class RuntimeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    device_backend: Literal["avd", "remote"] = "avd"
+    device_backend: Literal["avd", "remote", "mixed"] = "avd"
+    avd_parallel: int | None = Field(default=None, ge=1, le=32)
     remote_device: RemoteDeviceConfig | None = None
     remote_devices: tuple[RemoteDeviceConfig, ...] = ()
     android_sdk_root: Path
@@ -86,13 +88,20 @@ class RuntimeConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_device(self) -> "RuntimeConfig":
-        if self.device_backend == "remote":
+        if self.device_backend == "mixed":
+            if self.avd_parallel is None:
+                raise ValueError("mixed backend requires avd_parallel")
+            if "parallel" in self.model_fields_set:
+                raise ValueError("mixed backend uses avd_parallel plus the remote device count, not parallel")
+        elif self.avd_parallel is not None:
+            raise ValueError("avd_parallel is only used by mixed backend; otherwise use parallel")
+        if self.device_backend in {"remote", "mixed"}:
             if self.remote_device is not None and self.remote_devices:
                 raise ValueError("configure either runtime.remote_device or runtime.remote_devices, not both")
             devices = self.configured_remote_devices
             if not devices:
                 raise ValueError("remote backend requires runtime.remote_device or runtime.remote_devices")
-            if self.parallel != len(devices):
+            if self.device_backend == "remote" and self.parallel != len(devices):
                 raise ValueError(
                     f"remote backend with {len(devices)} phone(s) requires parallel: {len(devices)}"
                 )
@@ -102,7 +111,7 @@ class RuntimeConfig(BaseModel):
                 raise ValueError("remote device expected_serial values must be unique")
             if len(set(endpoints)) != len(endpoints):
                 raise ValueError("remote device endpoints must be unique")
-            if len(devices) > 1:
+            if len(devices) > 1 or self.device_backend == "mixed":
                 ids = [item.id for item in devices]
                 if any(item is None for item in ids):
                     raise ValueError("every pooled remote device requires an id")
@@ -111,6 +120,11 @@ class RuntimeConfig(BaseModel):
         elif self.remote_device is not None or self.remote_devices:
             raise ValueError("remote_device/remote_devices require device_backend: remote")
         return self
+
+    @property
+    def slot_count(self) -> int:
+        return (self.avd_parallel + len(self.configured_remote_devices)
+                if self.device_backend == "mixed" else self.parallel)
 
     @property
     def configured_remote_devices(self) -> tuple[RemoteDeviceConfig, ...]:
@@ -165,7 +179,7 @@ class AgentProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: str
-    provider: Literal["claude", "codex", "qodercn"]
+    provider: Literal["claude", "codex", "qodercn", "mini"]
     model: str
     auth: Path
     timeout_seconds: int = Field(ge=1, le=3600)
@@ -175,6 +189,8 @@ class AgentProfile(BaseModel):
 
     @model_validator(mode="after")
     def validate_thinking(self) -> "AgentProfile":
+        if self.provider == "mini" and (self.thinking not in ("", "enabled", "disabled") or self.thinking_budget is not None or self.reasoning_effort):
+            raise ValueError("mini supports thinking enabled/disabled; no thinking_budget/reasoning_effort")
         if self.provider == "qodercn" and self.thinking == "enabled" and self.thinking_budget is None:
             raise ValueError("Qoder thinking=enabled requires thinking_budget")
         if self.provider == "qodercn" and self.thinking == "disabled" and self.thinking_budget is not None:
@@ -208,6 +224,12 @@ class BenchmarkConfigDocument(BaseModel):
     test_agents: list[AgentProfile] = Field(min_length=1)
     judge_agents: list[AgentProfile] = Field(min_length=1)
 
+    @model_validator(mode="after")
+    def independent_judge(self):
+        if any(agent.provider == "mini" for agent in self.judge_agents):
+            raise ValueError("mini is a Test-only provider; keep an independent Judge")
+        return self
+
 
 @dataclass(frozen=True)
 class SampleSpec:
@@ -217,6 +239,7 @@ class SampleSpec:
     preinstalled_avd: Path | None
     network_route: Literal["direct", "upstream"] = "direct"
     remote_device_id: str | None = None
+    device_backend: str | None = None
 
 
 @dataclass(frozen=True)
@@ -308,9 +331,10 @@ class BenchmarkConfig:
                 validate_samples,
                 remote_devices=(
                     runtime.configured_remote_devices
-                    if runtime.device_backend == "remote"
+                    if runtime.device_backend in {"remote", "mixed"}
                     else ()
                 ),
+                mixed=runtime.device_backend == "mixed",
             )
         )
         return cls(
@@ -340,6 +364,7 @@ class BenchmarkConfig:
         validate_paths: bool,
         *,
         remote_devices: tuple[RemoteDeviceConfig, ...] = (),
+        mixed: bool = False,
     ) -> tuple[SampleSpec, ...]:
         try:
             handle = path.open(encoding="utf-8-sig", newline="")
@@ -351,12 +376,14 @@ class BenchmarkConfig:
             allowed_headers = [SAMPLE_COLUMNS]
             if remote:
                 allowed_headers.append(REMOTE_SAMPLE_COLUMNS)
+            if mixed:
+                allowed_headers = [MIXED_SAMPLE_COLUMNS]
             if reader.fieldnames not in allowed_headers:
                 expected = " or ".join(",".join(item) for item in allowed_headers)
                 raise ValueError(
                     f"samples CSV header must be exactly {expected}: {path}"
                 )
-            has_remote_device = reader.fieldnames == REMOTE_SAMPLE_COLUMNS
+            has_remote_device = reader.fieldnames in (REMOTE_SAMPLE_COLUMNS, MIXED_SAMPLE_COLUMNS)
             rows = list(reader)
         if not rows:
             raise ValueError(f"samples CSV must contain at least one sample: {path}")
@@ -366,8 +393,15 @@ class BenchmarkConfig:
         for number, row in enumerate(rows, start=2):
             if None in row:
                 raise ValueError(f"samples CSV row {number} contains extra columns")
-            optional = {"preinstalled_avd"} if remote else set()
-            if remote and len(remote_devices) == 1:
+            backend = row.get("device_backend") if mixed else ("remote" if remote_devices else "avd")
+            if backend not in {"avd", "remote"}:
+                raise ValueError(f"invalid device_backend at CSV row {number}: {backend}")
+            remote = backend == "remote"
+            if mixed and ((remote and row["preinstalled_avd"].strip()) or
+                          (not remote and row["remote_device"].strip())):
+                raise ValueError(f"sample backend conflicts with its device selector at CSV row {number}")
+            optional = {"preinstalled_avd"} if remote else ({"remote_device"} if mixed else set())
+            if remote and len(remote_devices) == 1 and not mixed:
                 optional.add("remote_device")
             if any(
                 value is None or not isinstance(value, str) or not value.strip()
@@ -389,7 +423,7 @@ class BenchmarkConfig:
             ) or None
             if remote:
                 device_ids = {item.id for item in remote_devices if item.id is not None}
-                if len(remote_devices) > 1 and remote_device_id is None:
+                if (len(remote_devices) > 1 or mixed) and remote_device_id is None:
                     raise ValueError(
                         f"samples CSV row {number} must select a remote_device"
                     )
@@ -406,6 +440,7 @@ class BenchmarkConfig:
                 ) if row["preinstalled_avd"].strip() else None,
                 network_route=row["network_route"].strip(),
                 remote_device_id=remote_device_id,
+                device_backend=backend,
             )
             if sample.network_route not in {"direct", "upstream"}:
                 raise ValueError(
@@ -441,6 +476,7 @@ class Settings:
     predecompiled_root: Path
     jadx_path: Path | None
     device_backend: str = "avd"
+    avd_parallel: int = 0
     remote_device: RemoteDeviceConfig | None = None
     remote_devices: tuple[RemoteDeviceConfig, ...] = ()
     max_concurrency: int = 1
@@ -481,6 +517,7 @@ class Settings:
         settings = cls(
             project_root=config.project_root,
             device_backend=runtime.device_backend,
+            avd_parallel=runtime.avd_parallel or 0,
             remote_device=(
                 runtime.configured_remote_devices[0]
                 if runtime.configured_remote_devices
@@ -492,7 +529,7 @@ class Settings:
             system_image_root=runtime.system_image_root or runtime.android_sdk_root,
             predecompiled_root=runtime.predecompiled_root,
             jadx_path=runtime.jadx_path,
-            max_concurrency=runtime.parallel,
+            max_concurrency=runtime.slot_count,
             emulator_port_base=runtime.emulator_port_base,
             adb_server_port_base=runtime.adb_server_port_base,
             boot_timeout_seconds=runtime.boot_timeout_seconds,
@@ -524,11 +561,11 @@ class Settings:
             raise ValueError("runtime device loopback port range is reversed")
         if self.loopback_relay_port_base + self.max_concurrency - 1 > 65535:
             raise ValueError("runtime loopback relay port range exceeds 65535")
-        if self.device_backend == "remote":
+        if self.device_backend in {"remote", "mixed"}:
             devices = self.remote_devices or (
                 (self.remote_device,) if self.remote_device is not None else ()
             )
-            if not devices or self.max_concurrency != len(devices):
+            if not devices or self.max_concurrency != len(devices) + self.avd_parallel:
                 raise ValueError("remote backend concurrency must equal the configured phone count")
             ca_dirs = {item.ca_dir.resolve() for item in devices}
             if len(ca_dirs) != 1:

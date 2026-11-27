@@ -1,0 +1,9 @@
+sampleid,apk,metadata,preinstalled_avd,network_route,remote_device,device_backend
+CVE-2024-45045,/HDD/d3008/backup/files/evidence-backed-apks-2026-07/CVE-2024-45045/com.collabora.libreoffice_23.05.7.4.apk,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-benchmark/metadata.rerun/CVE-2024-45045.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-10-test.avd,upstream,,avd
+CVE-2026-33978,/HDD/d3008/backup/files/evidence-backed-apks-2026-07/CVE-2026-33978/notesnook-3.3.16-arm64-v8a.apk,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-benchmark/metadata.rerun/CVE-2026-33978.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-10-test.avd,upstream,,avd
+ctrip-1,/HDD/d3008/WebViewBench/metadata/ctrip-1/apk/携程旅行_8.78.0_vuln.apk,/HDD/d3008/WebViewBench/metadata/ctrip-1/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-manual-05.avd,direct,,avd
+zuoyebang-1,/HDD/d3008/WebViewBench/metadata/zuoyebang-1/apk/作业帮.apk,/HDD/d3008/WebViewBench/metadata/zuoyebang-1/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-avd-11-test.avd,direct,,avd
+CNVD-2026-29540,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29540/apk/凤凰新闻_v8.03.0.apk,/HDD/d3008/WebViewBench/metadata/CNVD-2026-29540/metadata.json,,direct,pixel2xl,remote
+ReelShort-1,/HDD/d3008/WebViewBench/metadata/ReelShort-1/apk/com.newleaf.app.android.victor.apk,/HDD/d3008/WebViewBench/metadata/ReelShort-1/metadata.json,,upstream,pixel2xl,remote
+CVE-2025-27388,/HDD/d3008/WebViewBench/metadata/CVE-2025-27388/apk/com.heytap.health.international_4.22.11_56e8440_240612.apk,/HDD/d3008/WebViewBench/metadata/CVE-2025-27388/metadata.json,,direct,pixel3xl_2,remote
+Shopee-1,/HDD/d3008/WebViewBench/metadata/Shopee-1/apk/base_patched.apk,/HDD/d3008/WebViewBench/metadata/Shopee-1/metadata.json,,upstream,pixel3xl,remote

@@ -31,7 +31,7 @@ def test_remote_practice_starts_proxy_before_phone_allocation() -> None:
     orchestrator._run_lock = lambda run_id: nullcontext()
 
     assert orchestrator.start_practice(
-        "run", SimpleNamespace(network_route="direct")
+        "run", SimpleNamespace(network_route="direct", device_backend="remote")
     ) is device
     assert calls == [
         "start-proxy",
@@ -95,7 +95,7 @@ def test_loopback_only_final_installs_ca_before_submission_and_cleans_failures(t
     source.mkdir(parents=True)
     judge.mkdir()
     (source / "submission-context.json").write_text(json.dumps({
-        "domains": [], "loopback": {"device_port": 20080, "service_port": 8080}}))
+        "domains": [], "loopback": {"device_port": 20000, "service_port": 18080}}))
     run = {"run_kind": "judge", "phase": RunPhase.QUEUED, "slot": 0, "attempt": 1}
     state = SimpleNamespace(
         get_run=lambda identity: run if identity == "judge" else {"phase": RunPhase.SUBMITTED},
@@ -110,8 +110,10 @@ def test_loopback_only_final_installs_ca_before_submission_and_cleans_failures(t
     orchestrator._allocate_device = lambda *args: calls.append("allocate") or device
     orchestrator.devices = SimpleNamespace(adb=lambda *args: calls.append("device-log"),
         destroy=lambda *args: calls.append("destroy"), remove_network=lambda *args: calls.append("remove-network"))
+    validator = RunServiceManager.__new__(RunServiceManager)
+    validator.settings = orchestrator.settings
     orchestrator.services = SimpleNamespace(
-        validate_network_context=RunServiceManager.validate_network_context,
+        validate_network_context=validator.validate_network_context,
         _validate_submission=lambda path: {"port": 8080, "device_loopback_port": 20080},
             start_proxy=lambda *args, **kwargs: calls.append("start-proxy"),
             cleanup=lambda *args: calls.append("cleanup"))
@@ -139,11 +141,11 @@ def test_loopback_only_final_installs_ca_before_submission_and_cleans_failures(t
                      judge_timeout=60, credentials=None, codex_auth=None)
     if install_fails:
         with pytest.raises(CertificateError):
-            orchestrator.grade_submission("judge", "source", SimpleNamespace(), **arguments)
+            orchestrator.grade_submission("judge", "source", SimpleNamespace(device_backend="remote"), **arguments)
         assert "replay" not in calls
         assert run["phase"] == RunPhase.FAILED
     else:
-        orchestrator.grade_submission("judge", "source", SimpleNamespace(), **arguments)
+        orchestrator.grade_submission("judge", "source", SimpleNamespace(device_backend="remote"), **arguments)
         assert calls.index("start-proxy") < calls.index("allocate")
         assert calls.index("install-ca") < calls.index("replay")
         assert run["phase"] == RunPhase.COMPLETED

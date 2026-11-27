@@ -12,8 +12,12 @@ class JudgeVerdictError(ValueError):
     pass
 
 
+class JudgeTimeoutError(JudgeVerdictError):
+    pass
+
+
 class AgentJudgeGrader:
-    VERSION = "agent-judge-v1"
+    VERSION = "agent-judge-v3"
 
     def prepare_judge_input(
         self,

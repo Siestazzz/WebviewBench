@@ -19,6 +19,7 @@ from .config import BenchmarkConfig
 from .models import ALLOWED_TRANSITIONS, RunPhase, TaskManifest
 from .orchestrator import Orchestrator
 from .ports import reserve_port_ranges
+from .services import submission_network_context
 
 
 def _manual_state_root(config: BenchmarkConfig) -> Path:
@@ -99,7 +100,7 @@ def _connection_metadata(manual_root: Path, device) -> Iterator[tuple[Path, int]
 
 def observe(config: BenchmarkConfig, source_run_id: str) -> None:
     requested = config.settings(require_jadx=False)
-    if requested.device_backend != "remote":
+    if requested.device_backend == "avd":
         requested = replace(requested, max_concurrency=1)
     with reserve_port_ranges(requested) as settings:
         orchestrator = Orchestrator(settings)
@@ -113,11 +114,12 @@ def observe(config: BenchmarkConfig, source_run_id: str) -> None:
             (source_root / "submission-context.json").read_text(encoding="utf-8")
         )
         manifest = orchestrator.services._validate_submission(source_root / "submission")
+        context = submission_network_context(manifest, context)
         orchestrator.services.validate_network_context(manifest, context)
 
         from .run import _remote_slot_for_identity
         slot = (_remote_slot_for_identity(settings, task.device_identity)
-                if settings.device_backend == "remote" else 0)
+                if task.device_backend == "remote" else 0)
         run_id, _ = orchestrator.create_run(
             task, slot, {"source_run_id": source_run_id, "purpose": "observe-submit"},
             run_kind="observe", source_run_id=source_run_id, profile_id="manual",
@@ -126,9 +128,9 @@ def observe(config: BenchmarkConfig, source_run_id: str) -> None:
         device = None
         try:
             shutil.copytree(source_root / "submission", run_root / "submission")
-            shutil.copy2(source_root / "submission-context.json", run_root / "submission-context.json")
+            (run_root / "submission-context.json").write_text(json.dumps(context))
             proxy_started = False
-            if settings.device_backend == "remote":
+            if task.device_backend == "remote":
                 orchestrator.services.start_proxy(
                     run_id, slot, use_upstream=task.network_route == "upstream"
                 )

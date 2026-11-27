@@ -1,0 +1,7 @@
+sampleid,apk,metadata,preinstalled_avd,network_route,remote_device,device_backend
+mixed-iherb-avd-1,/HDD/d3008/WebViewBench/metadata/iHerb-1/apk/patched_signed.apk,/HDD/d3008/WebViewBench/metadata/iHerb-1/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-05-test.avd,direct,,avd
+mixed-iherb-avd-2,/HDD/d3008/WebViewBench/metadata/iHerb-1/apk/patched_signed.apk,/HDD/d3008/WebViewBench/metadata/iHerb-1/metadata.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-05-test.avd,direct,,avd
+mixed-quark-pixel3xl,/HDD/d3008/WebViewBench/metadata/quark-1/apk/夸克_v10.12.5.1100.apk,/HDD/d3008/WebViewBench/metadata/quark-1/metadata.json,,direct,pixel3xl,remote
+mixed-quark-oneplus9,/HDD/d3008/WebViewBench/metadata/quark-1/apk/夸克_v10.12.5.1100.apk,/HDD/d3008/WebViewBench/metadata/quark-1/metadata.json,,direct,oneplus9,remote
+mixed-quark-pixel3xl_2,/HDD/d3008/WebViewBench/metadata/quark-1/apk/夸克_v10.12.5.1100.apk,/HDD/d3008/WebViewBench/metadata/quark-1/metadata.json,,direct,pixel3xl_2,remote
+mixed-quark-pixel2xl,/HDD/d3008/WebViewBench/metadata/quark-1/apk/夸克_v10.12.5.1100.apk,/HDD/d3008/WebViewBench/metadata/quark-1/metadata.json,,direct,pixel2xl,remote

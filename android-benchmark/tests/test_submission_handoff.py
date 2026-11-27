@@ -24,23 +24,85 @@ def manager(tmp_path):
     obj._loopback_processes = {}
     source = tmp_path / "runs/run/workspace/submission"
     source.mkdir(parents=True)
-    (source / "submission.yaml").write_text("version: 1\nentrypoint: ./start.sh\nport: 20080\n")
+    (source / "submission.yaml").write_text("version: 1\nentrypoint: ./start.sh\nport: 20080\ndevice_loopback_port: null\n")
     (source / "start.sh").write_text("#!/bin/sh\nexit 0\n")
     (source / "start.sh").chmod(0o755)
     obj._write_route("run", {"backend": {"port": 20080}, "domains": {}})
     return obj, source
 
 
-@pytest.mark.parametrize("manifest,context,code", [
-    ({"port": None}, {"service_port": 20080}, "SUBMISSION_SERVICE_MISMATCH"),
-    ({"port": 20082}, {"service_port": 20080}, "SUBMISSION_SERVICE_MISMATCH"),
-    ({"port": 20080}, {"loopback": {"device_port": 20081, "service_port": 20080}}, "SUBMISSION_LOOPBACK_MISMATCH"),
-    ({"port": 20080, "device_loopback_port": 20081}, {"loopback": None}, "SUBMISSION_LOOPBACK_MISMATCH"),
+@pytest.mark.parametrize("manifest", [
+    {"port": None}, {"port": 20082},
+    {"port": 20082, "device_loopback_port": 20083},
 ])
-def test_network_mismatch(manifest, context, code):
-    with pytest.raises(SubmissionError) as error:
-        RunServiceManager.validate_network_context(manifest, context)
-    assert error.value.code == code
+def test_final_ports_replace_trial_registrations(tmp_path, manifest):
+    import yaml
+    obj, source = manager(tmp_path)
+    trial = {"device_port": 20000, "service_port": 8080}
+    mapping = obj._runtime("run") / "loopback.json"
+    mapping.write_text(json.dumps(trial))
+    (source / "submission.yaml").write_text(yaml.safe_dump({
+        "version": 1, "entrypoint": "./start.sh", "device_loopback_port": None, **manifest}))
+    obj.validate_network_context(manifest, obj.submission_context("run"))
+    obj.freeze_submission("run")
+    context = obj.freeze_submission_context("run")
+    assert context["service_port"] == manifest["port"]
+    expected = ({"device_port": 20083, "service_port": 20082}
+                if manifest.get("device_loopback_port") else None)
+    assert context["loopback"] == expected
+    assert context["domains"] == ["smoke.test"]
+    assert json.loads(mapping.read_text()) == trial
+    assert obj._read_route("run")["backend"]["port"] == 20080
+
+
+@pytest.mark.parametrize("port", [20085, 80])
+def test_freeze_uses_and_validates_the_copied_manifest(tmp_path, monkeypatch, port):
+    import shutil
+    obj, source = manager(tmp_path)
+    copy = shutil.copytree
+    def changed_copy(src, dst, **kwargs):
+        result = copy(src, dst, **kwargs)
+        (Path(dst) / "submission.yaml").write_text(
+            f"version: 1\nentrypoint: ./start.sh\nport: {port}\ndevice_loopback_port: null\n")
+        return result
+    monkeypatch.setattr(shutil, "copytree", changed_copy)
+    if port == 80:
+        with pytest.raises(SubmissionError) as error:
+            obj.freeze_submission("run")
+        assert error.value.code == "DOMAIN_PORT_OUT_OF_RANGE"
+        assert not (source.parent.parent / "submission").exists()
+    else:
+        obj.freeze_submission("run")
+        assert obj.freeze_submission_context("run")["service_port"] == port
+
+
+@pytest.mark.parametrize("loopback", [None, 20081])
+def test_legacy_replay_cli_uses_final_ports_without_rewriting_source(tmp_path, loopback):
+    from webviewbench.agent import AgentRunner
+    source = tmp_path / "old/submission"
+    source.mkdir(parents=True)
+    path = source.parent / "submission-context.json"
+    old = {"domains": [], "service_port": 8080,
+           "loopback": {"device_port": 20000, "service_port": 8080}}
+    path.write_text(json.dumps(old))
+    runner = AgentRunner.__new__(AgentRunner)
+    runner.settings = SimpleNamespace(project_root=ROOT)
+    run_root = tmp_path / "judge"
+    run_root.mkdir()
+    manifest = {"port": 20080}
+    if loopback is not None:
+        manifest["device_loopback_port"] = loopback
+    runner._replay_volumes(run_root, source, manifest)
+    config = json.loads((run_root / "replay-runtime/config.json").read_text())
+    expected = {"device_port": loopback, "service_port": 20080} if loopback else None
+    assert config["loopback"] == expected
+    assert config["service_port"] == 20080
+    assert json.loads(path.read_text()) == old
+    env = {"PATH": os.environ["PATH"], "WEBVIEWBENCH_REPLAY_DIR": str(run_root / "replay-runtime")}
+    cli = str(ROOT / "scripts/webviewbench-final")
+    accepted = ["loopback", "20081", "20080"] if loopback else ["service", "20080"]
+    assert subprocess.run([cli, *accepted], env=env, capture_output=True).returncode == 0
+    assert subprocess.run([cli, "loopback", "20000", "8080"], env=env, capture_output=True).returncode != 0
 
 
 def test_freeze_validates_copy_and_keeps_context(tmp_path, monkeypatch):
@@ -74,9 +136,9 @@ def test_failed_freeze_rolls_back_every_published_file(tmp_path, monkeypatch):
 def test_clear_unused_network_allows_portless_submission(tmp_path):
     obj, source = manager(tmp_path)
     obj.clear_practice_service("run")
-    (source / "submission.yaml").write_text("version: 1\nentrypoint: ./start.sh\n")
+    (source / "submission.yaml").write_text("version: 1\nentrypoint: ./start.sh\nport: null\ndevice_loopback_port: null\n")
     assert obj.validate_submission("run")["manifest"]["port"] is None
-    RunServiceManager.validate_network_context({"port": None}, {})
+    obj.validate_network_context({"port": None}, {})
 
 
 def test_rejected_final_does_not_revoke_device():
@@ -229,7 +291,7 @@ def test_fastapi_returns_same_submission_error(tmp_path, monkeypatch):
 @pytest.mark.parametrize("port", [80, 443, 19999, 21000])
 def test_domain_service_requires_reserved_explicit_port(tmp_path, port):
     obj, source = manager(tmp_path)
-    (source / "submission.yaml").write_text(f"version: 1\nentrypoint: ./start.sh\nport: {port}\n")
+    (source / "submission.yaml").write_text(f"version: 1\nentrypoint: ./start.sh\nport: {port}\ndevice_loopback_port: null\n")
     obj._write_route("run", {"backend": {"port": port}, "domains": {}})
     with pytest.raises(SubmissionError) as error:
         obj.validate_submission("run")
@@ -243,3 +305,96 @@ def test_domain_and_explicit_loopback_cannot_own_same_port(tmp_path):
     with pytest.raises(SubmissionError) as error:
         obj.validate_submission("run")
     assert error.value.code == "DOMAIN_LOOPBACK_PORT_CONFLICT"
+
+@pytest.mark.parametrize('field', ['version', 'entrypoint', 'port', 'device_loopback_port'])
+def test_missing_final_field_is_repairable_and_does_not_freeze(tmp_path, field):
+    import yaml
+    obj, source = manager(tmp_path)
+    manifest = {'version': 1, 'entrypoint': './start.sh',
+                'port': 20080, 'device_loopback_port': None}
+    del manifest[field]
+    (source / 'submission.yaml').write_text(yaml.safe_dump(manifest))
+    calls = []
+    orch = Orchestrator.__new__(Orchestrator)
+    orch._run_lock = lambda run: nullcontext()
+    orch.state = SimpleNamespace(get_run=lambda run: {'phase': RunPhase.PRACTICE},
+                                transition=lambda *args: calls.append('transition'))
+    orch._device_from_run = lambda run: object()
+    orch.services = obj
+    orch.devices = SimpleNamespace(revoke_agent_access=lambda dev: calls.append('revoke'))
+    api = FakeOrchestrator(tmp_path)
+    api.enter_final = orch.enter_final
+    api.validate_submission = lambda run: obj.validate_submission(run)
+    task = TaskManifest('task', 'prompt', 'file', '/data/local/tmp/result', 'ok')
+    with RunControlServer(api, 'run', 'secret', task, '127.0.0.1', 0) as server:
+        for endpoint in ('/v1/submission/validate', '/v1/device/final'):
+            status, body = request(server.url + endpoint, 'secret', 'POST')
+            assert status == 422
+            assert field in body['detail']
+            assert body['phase'] == 'PRACTICE' and body['retryable']
+    assert calls == []
+    assert not (source.parent.parent / 'submission').exists()
+    manifest[field] = {'version': 1, 'entrypoint': './start.sh',
+                       'port': 20080, 'device_loopback_port': None}[field]
+    (source / 'submission.yaml').write_text(yaml.safe_dump(manifest))
+    assert obj.validate_submission('run')['valid']
+    obj.freeze_submission('run')
+    assert (source.parent.parent / 'submission').is_dir()
+
+
+@pytest.mark.parametrize('fragment,detail', [
+    ('device_loopback_prot: 20081\n', 'unknown'),
+    ('port: 20081\n', 'duplicate'),
+    ('version: true\n', 'duplicate'),
+    ('123: ignored\n', 'keys must be strings'),
+])
+def test_new_final_rejects_ambiguous_or_misspelled_fields(tmp_path, fragment, detail):
+    obj, source = manager(tmp_path)
+    with (source / 'submission.yaml').open('a') as f:
+        f.write(fragment)
+    with pytest.raises(SubmissionError, match=detail):
+        obj.freeze_submission('run')
+
+
+@pytest.mark.parametrize('field,value', [
+    ('version', True), ('version', 1.0), ('port', '20080'),
+    ('port', True), ('port', 20080.5), ('port', 0), ('port', 65536),
+    ('device_loopback_port', '20081'), ('device_loopback_port', 80),
+    ('device_loopback_port', 21000), ('entrypoint', None),
+])
+def test_new_final_rejects_invalid_field_values(tmp_path, field, value):
+    import yaml
+    obj, source = manager(tmp_path)
+    manifest = {'version': 1, 'entrypoint': './start.sh',
+                'port': 20080, 'device_loopback_port': None}
+    manifest[field] = value
+    (source / 'submission.yaml').write_text(yaml.safe_dump(manifest))
+    with pytest.raises(SubmissionError):
+        obj.validate_submission('run')
+
+
+def test_final_rejects_missing_service_for_loopback_and_empty_script(tmp_path):
+    obj, source = manager(tmp_path)
+    (source / 'submission.yaml').write_text(
+        'version: 1\nentrypoint: ./start.sh\nport: null\ndevice_loopback_port: 20081\n')
+    with pytest.raises(SubmissionError, match='requires submission port'):
+        obj.validate_submission('run')
+    (source / 'submission.yaml').write_text(
+        'version: 1\nentrypoint: ./start.sh\nport: null\ndevice_loopback_port: null\n')
+    (source / 'start.sh').write_text(' \n')
+    with pytest.raises(SubmissionError, match='must not be empty'):
+        obj.validate_submission('run')
+
+
+def test_copy_cannot_drop_required_network_field(tmp_path, monkeypatch):
+    import shutil
+    obj, source = manager(tmp_path)
+    original = shutil.copytree
+    def incomplete_copy(src, dst, **kwargs):
+        result = original(src, dst, **kwargs)
+        (Path(dst) / 'submission.yaml').write_text('version: 1\nentrypoint: ./start.sh\nport: 20080\n')
+        return result
+    monkeypatch.setattr(shutil, 'copytree', incomplete_copy)
+    with pytest.raises(SubmissionError, match='device_loopback_port'):
+        obj.freeze_submission('run')
+    assert not (source.parent.parent / 'submission').exists()

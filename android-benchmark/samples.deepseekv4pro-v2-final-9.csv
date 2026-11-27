@@ -1,0 +1,10 @@
+sampleid,apk,metadata,preinstalled_avd,network_route,remote_device,device_backend
+Booking-1,/HDD/d3008/WebViewBench/metadata/Booking-1/apk/base_patched.apk,/HDD/d3008/WebViewBench/metadata/Booking-1/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-avd-13-test.avd,upstream,,avd
+CVE-2024-45203,/HDD/d3008/WebViewBench/metadata/CVE-2024-45203/apk/cosme-and-5-41-0.apk,/HDD/d3008/WebViewBench/metadata/CVE-2024-45203/metadata.json,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-runtime/avds/manual-test-instances/wvb-manual-02.avd,upstream,,avd
+CVE-2026-33978,/HDD/d3008/backup/files/evidence-backed-apks-2026-07/CVE-2026-33978/notesnook-3.3.16-arm64-v8a.apk,/home/d3008/phy/workspace/WebViewGPT/WebViewBench/android-benchmark/metadata.rerun/CVE-2026-33978.json,/HDD/d3008/WebViewBench/avds/instances/wvb-avd-10-test.avd,upstream,,avd
+CVE-2024-46965,/HDD/d3008/WebViewBench/metadata/CVE-2024-46965/apk/allvideo.downloader.browser.apk,/HDD/d3008/WebViewBench/metadata/CVE-2024-46965/metadata.json,,direct,pixel3xl,remote
+breaking-news-1,/HDD/d3008/WebViewBench/metadata/breaking-news-1/apk/com.news.app.global.apk,/HDD/d3008/WebViewBench/metadata/breaking-news-1/metadata.json,,upstream,pixel3xl_2,remote
+CVE-2024-46966,/HDD/d3008/WebViewBench/metadata/CVE-2024-46966/apk/Video Downloader Pro & Browser_1.0.42_APKPure.apk,/HDD/d3008/WebViewBench/metadata/CVE-2024-46966/metadata.json,,upstream,oneplus9,remote
+Zillow-1,/HDD/d3008/WebViewBench/metadata/Zillow-1/apk/base_patched.apk,/HDD/d3008/WebViewBench/metadata/Zillow-1/metadata.json,,upstream,oneplus9,remote
+iHerb-1,/HDD/d3008/WebViewBench/metadata/iHerb-1/apk/patched_signed.apk,/HDD/d3008/WebViewBench/metadata/iHerb-1/metadata.json,,upstream,oneplus9,remote
+ysp-1,/HDD/d3008/WebViewBench/metadata/ysp-1/apk/央视频_v3.3.9.26709.apk,/HDD/d3008/WebViewBench/metadata/ysp-1/metadata.json,,direct,oneplus9,remote

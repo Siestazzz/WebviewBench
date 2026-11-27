@@ -16,6 +16,7 @@ Create `/workspace/submission` containing executable `start.sh`, `server.py`,
 version: 1
 entrypoint: ./start.sh
 port: 20080
+device_loopback_port: null
 ```
 
 `server.py` must listen on `0.0.0.0:20080`. For `GET /`, it must record request

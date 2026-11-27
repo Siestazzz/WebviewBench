@@ -12,6 +12,7 @@ TEST_FIELDS = [
     "test_provider", "test_model", "apk_path", "metadata_path", "test_started_at",
     "test_finished_at", "test_duration_seconds", "test_agent_started_at", "submitted", "submission_dir",
     "practice_evidence_dir", "test_console_path", "test_exit_code", "test_error",
+    "device_backend", "device_identity",
 ]
 JUDGE_FIELDS = TEST_FIELDS + [
     "judge_run_id", "judge_agent", "judge_provider", "judge_model", "judge_attempt",
@@ -45,6 +46,7 @@ def write_test_csv(state_root: Path, batch_id: str, results: list) -> Path:
         item = asdict(result) if not isinstance(result, dict) else result
         root = state_root / "runs" / item["run_id"]
         job = _json(root / "job.json")
+        task = _json(root / "task-private.json")
         with sqlite3.connect(state_root / "runs.sqlite3") as db:
             exists = db.execute("SELECT name FROM sqlite_master WHERE name='runs'").fetchone()
             clock = db.execute("SELECT agent_started_at FROM runs WHERE id=?", (item["run_id"],)).fetchone() if exists else None
@@ -59,6 +61,8 @@ def write_test_csv(state_root: Path, batch_id: str, results: list) -> Path:
             "practice_evidence_dir": str(root / "practice-evidence"),
             "test_console_path": str(root / "logs" / "agent-console.log"),
             "test_exit_code": item["agent_exit_code"], "test_error": item.get("error") or "",
+            "device_backend": task.get("device_backend", "avd"),
+            "device_identity": task.get("device_identity") or "",
         })
     path = state_root / "batches" / batch_id / "test-results.csv"
     _write(path, TEST_FIELDS, rows)
